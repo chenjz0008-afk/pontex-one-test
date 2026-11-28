@@ -6,8 +6,8 @@
 // 规则固定、可重复，不靠手工复制：
 //   · 只同步 HEAD 里已提交的文件；测试仓库里多出来的删掉。
 //   · 工作流只留打包、测试用的 pontex-*（上游的、定时同步上游的都不跑）。
-//   · 两处测试仓库专用的补丁，对不上就失败（上游改了要重新看）：
-//       清空 Gemini OAuth 常量（GitHub 推送保护会拦）；打包流程跳过上游边界检查（清空的常量会让它失败）。
+//   · 测试仓库专用的补丁，对不上就失败（上游改了要重新看）：
+//       清空 Gemini OAuth 常量（GitHub 推送保护会拦）；打包流程和 CI 跳过上游边界检查（快照改过、删过上游文件，它必然失败）。
 //   · 推之前扫一遍：不许出现作者邮箱、源站地址（取自 PONTEX_REMOTE，不打印）。
 //   · 提交作者是 GitHub 的 noreply 地址。
 import { execFileSync } from "node:child_process";
@@ -37,6 +37,9 @@ const PATCHES = {
     ),
   ".github/workflows/pontex-release.yml": (text) =>
     replaceOnce(text, /^ {6}- run: node tools\/pontex\.mjs check\n/m, "      # 测试快照里清空过上游的两个值，边界检查在 PonteX_One 里跑\n"),
+  // 快照不带上游的工作流，边界检查在这里必然失败、白占 CI 时间：换成一句说明
+  ".github/workflows/pontex-ci.yml": (text) =>
+    replaceOnce(text, /^ {6}- run: node tools\/pontex\.mjs check\n/m, "      - run: echo \"测试快照不含上游工作流，边界检查在 PonteX_One 里跑\"\n"),
 };
 
 function replaceOnce(text, pattern, replacement) {

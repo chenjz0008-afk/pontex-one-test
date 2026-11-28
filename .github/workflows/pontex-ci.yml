@@ -21,7 +21,7 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-node@v6
         with: { node-version: 22 }
-      - run: node tools/pontex.mjs check
+      - run: echo "测试快照不含上游工作流，边界检查在 PonteX_One 里跑"
   test:
     name: Test (${{ matrix.os }})
     strategy:
