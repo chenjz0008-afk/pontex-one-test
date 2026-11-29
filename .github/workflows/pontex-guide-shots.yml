@@ -1,0 +1,129 @@
+name: PonteX One guide shots
+# 给官网「第一次打开」引导截真机原图，用来逐处校准复刻：
+#   macOS 26：中文系统下 Gatekeeper 弹窗、系统设置「隐私与安全性」，浅色 / 深色。
+#   Windows 11：带「来自网络」标记的安装包 → SmartScreen → 安装向导每一页 → 打开后的软件，浅色 / 深色。
+# 安装包取自官网已发布的版本，不打包、不改代码。推 pontex-guide-shots-* 标签或手动触发；原图在 guide-shots-<系统> 产物里。
+on:
+  push:
+    tags: ["pontex-guide-shots-*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  VERSION: "0.11.1"
+  SITE: "https://docs.ponte-x.com/downloads/one"
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults: { run: { shell: bash } }
+    steps:
+      - name: Chinese system, Gatekeeper on
+        run: |
+          mkdir -p out
+          defaults write -g AppleLanguages -array zh-Hans-CN en-US
+          defaults write -g AppleLocale zh_CN
+          sudo spctl --global-enable 2>/dev/null || sudo spctl --master-enable || true
+          spctl --status | tee -a out/report.txt
+      - name: Download like a browser does
+        run: |
+          curl -fsSL -o ~/Downloads/one.dmg "$SITE/$VERSION/PonteX-One-$VERSION-macOS-universal.dmg"
+          q="0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)"
+          xattr -w com.apple.quarantine "$q" ~/Downloads/one.dmg
+          m=$(hdiutil attach -nobrowse ~/Downloads/one.dmg | tail -1 | cut -f3)
+          ditto "$m/PonteX One.app" "/Applications/PonteX One.app"
+          xattr -w com.apple.quarantine "$q" "/Applications/PonteX One.app"
+          hdiutil detach "$m" || true
+      - name: Shots
+        run: |
+          shoot() { sleep "${2:-4}"; screencapture -x "out/$1.png" || true; }
+          ui() { timeout 20 osascript -e "$1" 2>&1 | tee -a out/report.txt || true; }
+          for look in light dark; do
+            if [ "$look" = dark ]; then defaults write -g AppleInterfaceStyle Dark; else defaults delete -g AppleInterfaceStyle 2>/dev/null || true; fi
+            killall CoreServicesUIAgent "System Settings" cfprefsd 2>/dev/null || true; sleep 2
+            open "/Applications/PonteX One.app" || true
+            shoot "1-gatekeeper-$look" 6
+            killall CoreServicesUIAgent 2>/dev/null || true
+            open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension" || true
+            shoot "2-privacy-top-$look" 6
+            open "x-apple.systempreferences:com.apple.preference.security?General" || true
+            shoot "3-privacy-security-$look" 5
+            # 能点就继续点下去（取决于测试机有没有辅助功能权限）
+            ui 'tell application "System Events" to tell process "System Settings" to click (first button of entire contents of window 1 whose name is "仍要打开")'
+            shoot "4-confirm-$look" 4
+            ui 'tell application "System Events" to tell process "CoreServicesUIAgent" to click button "仍要打开" of window 1'
+            shoot "5-auth-$look" 4
+            killall "System Settings" CoreServicesUIAgent SecurityAgent coreautha 2>/dev/null || true
+          done
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: guide-shots-macOS, path: out/* }
+
+  windows:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - name: Shots
+        run: |
+          $ErrorActionPreference = 'Continue'
+          New-Item -ItemType Directory out | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+          function Shot($n) {
+            Start-Sleep -Milliseconds 600
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("out\$n.png"); $g.Dispose(); $bmp.Dispose()
+          }
+          $root = [System.Windows.Automation.AutomationElement]::RootElement
+          function Find($pattern, $secs = 15) {
+            $cond = [System.Windows.Automation.Condition]::TrueCondition
+            for ($i = 0; $i -lt $secs * 2; $i++) {
+              foreach ($e in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)) {
+                try { if ($e.Current.Name -match $pattern -and $e.Current.IsEnabled) { return $e } } catch {}
+              }
+              Start-Sleep -Milliseconds 500
+            }
+            "not found: $pattern" | Tee-Object -FilePath out\report.txt -Append
+          }
+          function Press($pattern) {
+            $e = Find $pattern; if (-not $e) { return $false }
+            try { $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); return $true }
+            catch { try { $e.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle(); return $true } catch { "cannot press $pattern" | Tee-Object -FilePath out\report.txt -Append; return $false } }
+          }
+          function Theme($dark) {
+            $v = [int](-not $dark)
+            $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+            New-Item -Path $k -Force | Out-Null
+            Set-ItemProperty $k AppsUseLightTheme $v -Type DWord; Set-ItemProperty $k SystemUsesLightTheme $v -Type DWord
+          }
+          # SmartScreen 按默认的「警告」打开
+          $p = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; New-Item -Path $p -Force | Out-Null
+          Set-ItemProperty $p EnableSmartScreen 1 -Type DWord; Set-ItemProperty $p ShellSmartScreenLevel 'Warn'
+          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds | Out-File -Append out\report.txt
+          # 像浏览器那样下载：放进「下载」，带「来自网络」标记
+          $dl = Join-Path $env:USERPROFILE 'Downloads'; New-Item -ItemType Directory $dl -Force | Out-Null
+          $msi = Join-Path $dl "PonteX-One-$env:VERSION-Windows-arm64.msi"
+          Invoke-WebRequest "$env:SITE/$env:VERSION/PonteX-One-$env:VERSION-Windows-arm64.msi" -OutFile $msi
+          Set-Content -Path $msi -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=$env:SITE/"
+          foreach ($look in 'light', 'dark') {
+            Theme ($look -eq 'dark'); Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep 4
+            Start-Process explorer.exe "/select,`"$msi`""; Start-Sleep 5; Shot "1-explorer-$look"
+          }
+          Theme $false; Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep 4
+          Start-Process explorer.exe "/select,`"$msi`""; Start-Sleep 4
+          # 双击：交给系统打开（会经过 SmartScreen）
+          Start-Process $msi; Start-Sleep 6; Shot '2-smartscreen'
+          if (Press 'More info|更多信息') { Shot '3-smartscreen-more'; [void](Press 'Run anyway|仍要运行') } else { Start-Process msiexec -ArgumentList "/i `"$msi`"" }
+          Start-Sleep 5; Shot '4-msi-welcome'
+          [void](Press '^下一步'); Shot '5-msi-dir'
+          [void](Press '^下一步'); Shot '6-msi-ready'
+          [void](Press '^安装'); Start-Sleep 1; Shot '7-msi-progress'
+          Start-Sleep 12; Shot '8-msi-exit'
+          [void](Press '^完成'); Start-Sleep 8; Shot '9-app'
+          Get-ChildItem out | Format-Table Name, Length | Out-File -Append out\report.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: guide-shots-Windows, path: out/* }
