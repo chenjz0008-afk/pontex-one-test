@@ -3,7 +3,7 @@
 //! 记录先落盘再请求网关：One 被关掉、重启后接着查、接着下载。Agent 不再回来问，成品也会存好。
 //!
 //! 两种做法：
-//! - 同步（图片、配音、音乐、转写）：一问一答。结果不确定时凭请求号到网关取件，只在确定网关没收到时重发；
+//! - 图片：一问一答。结果不确定时凭请求号到网关取件，只在确定网关没收到时重发；
 //! - 视频：提交任务、轮询、下载。
 
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Notify;
 
-use super::gateway::{self, Body, Gateway, Payload, Pickup, Sent};
+use super::gateway::{self, Gateway, Payload, Pickup, Sent};
 use super::super::upstream;
 use super::Media;
 
@@ -27,9 +27,6 @@ const KEEP: usize = 200;
 pub enum Kind {
     Image,
     Video,
-    Speech,
-    Music,
-    Transcript,
 }
 
 impl Kind {
@@ -37,9 +34,6 @@ impl Kind {
         match self {
             Kind::Image => "图片",
             Kind::Video => "视频",
-            Kind::Speech => "配音",
-            Kind::Music => "音频",
-            Kind::Transcript => "转写",
         }
     }
 }
@@ -52,6 +46,32 @@ pub enum Status {
     Failed,
 }
 
+/// 视频要不要声音。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Audio {
+    /// 这次请求网关时写的 generate_audio。
+    pub on: bool,
+    /// Agent 明确指定过（用户的要求）；没指定的是默认带声音，模型不出声音时可以改成无声。
+    pub chosen: bool,
+}
+
+/// 认出这次要不要声音：Agent 给的 audio，或者 options 里的 generate_audio / audio（照网关的认法：给了非否定值就算要），
+/// 都没给就带声音。options 里的这两个字段拿掉，由调用方统一写 generate_audio，免得和网关的别名规则冲突。
+pub fn video_audio(audio: Option<bool>, options: &mut serde_json::Map<String, Value>) -> Audio {
+    let truthy = |v: &Value| match v {
+        Value::Null => None,
+        Value::Bool(b) => Some(*b),
+        Value::String(s) => Some(!matches!(s.trim().to_ascii_lowercase().as_str(), "" | "false" | "off" | "none" | "no")),
+        Value::Number(n) => Some(n.as_f64() != Some(0.0)),
+        _ => Some(true),
+    };
+    let given: Vec<Value> = ["generate_audio", "audio"].into_iter().filter_map(|k| options.remove(k)).collect();
+    match audio.or_else(|| given.iter().find_map(truthy)) {
+        Some(on) => Audio { on, chosen: true },
+        None => Audio { on: true, chosen: false },
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Generation {
     pub id: String,
@@ -62,7 +82,7 @@ pub struct Generation {
     /// 调用时的参数（Agent 给的原样），改一项就能再来一版。
     pub params: Value,
     pub output_dir: String,
-    /// 请求的网关接口：同一种生成可能走不同接口（音乐），取件时按它读回复。
+    /// 请求的网关接口：出图和改图走的接口不同。
     #[serde(default)]
     pub endpoint: String,
     /// 最近一次发给网关的请求号。
@@ -72,9 +92,12 @@ pub struct Generation {
     pub job: Option<String>,
     #[serde(default)]
     pub files: Vec<String>,
-    /// 转写出来的文字。
-    #[serde(default)]
-    pub text: Option<String>,
+    /// 视频的声音：要没要、是不是 Agent 指定的。图片没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<Audio>,
+    /// 要告诉 Agent 的事实（比如模型不出声音、已改成无声）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
     pub created_at: i64,
@@ -94,7 +117,8 @@ impl Generation {
             request_id: String::new(),
             job: None,
             files: Vec::new(),
-            text: None,
+            audio: None,
+            note: None,
             error: None,
             created_at: chrono::Utc::now().timestamp(),
         }
@@ -111,11 +135,15 @@ fn path() -> PathBuf {
 }
 
 impl Jobs {
+    /// 一条一条读：认不出的（比如以前版本里已经下线的生成类型）跳过，其余照旧。
     pub fn load() -> Self {
         let list = std::fs::read(path())
             .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+            .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|record| serde_json::from_value(record).ok())
+            .collect();
         Self { list: Mutex::new(list), changed: Notify::new() }
     }
 
@@ -159,11 +187,10 @@ impl Jobs {
         self.changed.notify_waiters();
     }
 
-    fn finish(&self, id: &str, files: Vec<String>, text: Option<String>) {
+    fn finish(&self, id: &str, files: Vec<String>) {
         self.update(id, |g| {
             g.status = Status::Done;
             g.files = files;
-            g.text = text;
         });
     }
 
@@ -195,8 +222,8 @@ impl Jobs {
 const NOT_SENT: &str = "上次没有发出去，没有扣费，可以重新生成。";
 const NETWORK: &str = "连不上 PonteX，这次没有扣费。请检查网络后再试。";
 
-/// 开始一次生成：记录先落盘，再在后台请求网关。`body` 是完整的请求体，只留在内存里（可能带着图片和音频）。
-pub fn start(media: &Arc<Media>, generation: Generation, body: Body) -> String {
+/// 开始一次生成：记录先落盘，再在后台请求网关。`body` 是完整的请求体，只留在内存里（可能带着参考图）。
+pub fn start(media: &Arc<Media>, generation: Generation, body: Value) -> String {
     let id = generation.id.clone();
     media.jobs.add(generation);
     let (media, job) = (media.clone(), id.clone());
@@ -212,15 +239,15 @@ pub fn start(media: &Arc<Media>, generation: Generation, body: Body) -> String {
     id
 }
 
-async fn run(media: &Arc<Media>, gw: &Gateway, id: &str, body: &Body) -> Result<(), String> {
+async fn run(media: &Arc<Media>, gw: &Gateway, id: &str, body: &Value) -> Result<(), String> {
     let generation = media.jobs.get(id).ok_or("记录不见了")?;
     match generation.kind {
         Kind::Video => video(media, gw, id, body).await,
-        _ => sync(media, gw, id, &generation.endpoint, body).await,
+        Kind::Image => image(media, gw, id, &generation.endpoint, body).await,
     }
 }
 
-/// 接着做上次 One 关掉时还没做完的。没把握的不重发：同步的凭请求号取件，视频凭任务号接着查。
+/// 接着做上次 One 关掉时还没做完的。没把握的不重发：图片凭请求号取件，视频凭任务号接着查。
 pub fn resume(media: &Arc<Media>) {
     let running: Vec<Generation> =
         media.jobs.locked().iter().filter(|g| g.status == Status::Running).cloned().collect();
@@ -235,7 +262,7 @@ pub fn resume(media: &Arc<Media>) {
                     (Kind::Video, Some(job)) => poll(&media, &gw, &id, &job).await,
                     (Kind::Video, None) if charged(&gw, &request_id).await => Err(gateway::lost(&request_id)),
                     (Kind::Video, None) => Err(NOT_SENT.into()),
-                    _ => match gw.pickup(&request_id).await {
+                    (Kind::Image, _) => match gw.pickup(&request_id).await {
                         Pickup::Ready(payload) => deliver(&media, &gw, &id, payload).await,
                         Pickup::NotReceived => Err(NOT_SENT.into()),
                         Pickup::Failed(error) => Err(error),
@@ -257,7 +284,7 @@ fn begin_attempt(media: &Media, id: &str) -> String {
     request_id
 }
 
-async fn sync(media: &Arc<Media>, gw: &Gateway, id: &str, endpoint: &str, body: &Body) -> Result<(), String> {
+async fn image(media: &Arc<Media>, gw: &Gateway, id: &str, endpoint: &str, body: &Value) -> Result<(), String> {
     // 只在确定网关没收到时重发一次。
     for _ in 0..2 {
         let request_id = begin_attempt(media, id);
@@ -267,7 +294,7 @@ async fn sync(media: &Arc<Media>, gw: &Gateway, id: &str, endpoint: &str, body: 
                 Ok(payload) => Pickup::Ready(payload),
                 Err(_) => gw.pickup(&request_id).await,
             },
-            // 超过网关的等待时间：网关继续生成，凭请求号取件。
+            // 出图超过网关的等待时间：网关继续生成，凭请求号取件。
             Sent::Reply(response) if gateway::reason(&response).as_deref() == Some("RESULT_PENDING") => {
                 gw.pickup(&request_id).await
             }
@@ -284,81 +311,27 @@ async fn sync(media: &Arc<Media>, gw: &Gateway, id: &str, endpoint: &str, body: 
     Err(NETWORK.into())
 }
 
-/// 从网关的回复里取出成品存好。回复的形状按这次走的接口定。
+/// 从出图的回复里取出成品存好：JSON，`data` 里每一项是一张图（b64_json 或链接）。
 async fn deliver(media: &Media, gw: &Gateway, id: &str, payload: Payload) -> Result<(), String> {
+    const EMPTY: &str = "没有拿到图片，失败的不收费，可以直接重试。";
     let generation = media.jobs.get(id).ok_or("记录不见了")?;
-    let what = generation.kind.label();
-    let empty = || format!("没有拿到{what}，失败的不收费，可以直接重试。");
+    let body = payload.json().ok_or(EMPTY)?;
     let mut files = Vec::new();
-    let mut text = None;
-    match (generation.kind, generation.endpoint.as_str()) {
-        // 配音：回复本身就是音频。
-        (Kind::Speech, _) => {
-            if payload.bytes.is_empty() {
-                return Err(empty());
-            }
-            files.push(write_new(&generation, audio_ext(&payload.content_type, &payload.bytes), &payload.bytes)?);
-        }
-        // 音乐模型：流式回复，音频按顺序分片在 choices[0].delta.audio.data 里。
-        (Kind::Music, "/v1/chat/completions") => {
-            let audio = stream_audio(&payload.bytes).ok_or_else(empty)?;
-            files.push(write_new(&generation, audio_ext("", &audio), &audio)?);
-        }
-        (Kind::Transcript, _) => {
-            let (body, ext) = transcript(&payload, &generation.params);
-            files.push(write_new(&generation, ext, body.as_bytes())?);
-            text = Some(body);
-        }
-        // 出图、音频生成：JSON，`data` 里每一项是一个成品（b64_json 或链接）。
-        (kind, _) => {
-            let body = payload.json().ok_or_else(empty)?;
-            for item in body["data"].as_array().into_iter().flatten() {
-                let bytes = if let Some(data) = item["b64_json"].as_str() {
-                    base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| empty())?
-                } else if let Some(url) = item["url"].as_str() {
-                    download(gw, url).await?
-                } else {
-                    continue;
-                };
-                let ext = match kind {
-                    Kind::Image => image_ext(&bytes),
-                    _ => item["format"].as_str().and_then(known_audio).unwrap_or_else(|| audio_ext("", &bytes)),
-                };
-                files.push(write_new(&generation, ext, &bytes)?);
-            }
-        }
+    for item in body["data"].as_array().into_iter().flatten() {
+        let bytes = if let Some(data) = item["b64_json"].as_str() {
+            base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| EMPTY)?
+        } else if let Some(url) = item["url"].as_str() {
+            download(gw, url).await?
+        } else {
+            continue;
+        };
+        files.push(write_new(&generation, image_ext(&bytes), &bytes)?.display().to_string());
     }
     if files.is_empty() {
-        return Err(empty());
+        return Err(EMPTY.into());
     }
-    media.jobs.finish(id, files.iter().map(|p| p.display().to_string()).collect(), text);
+    media.jobs.finish(id, files);
     Ok(())
-}
-
-fn stream_audio(sse: &[u8]) -> Option<Vec<u8>> {
-    let text = String::from_utf8_lossy(sse);
-    let mut encoded = String::new();
-    for line in text.lines() {
-        let Some(data) = line.strip_prefix("data: ").filter(|d| *d != "[DONE]") else { continue };
-        if let Ok(event) = serde_json::from_str::<Value>(data) {
-            encoded.push_str(event["choices"][0]["delta"]["audio"]["data"].as_str().unwrap_or_default());
-        }
-    }
-    base64::engine::general_purpose::STANDARD.decode(encoded).ok().filter(|b| !b.is_empty())
-}
-
-/// 转写的文字和存成什么文件：要了字幕格式就存字幕，否则存纯文字。
-fn transcript(payload: &Payload, params: &Value) -> (String, &'static str) {
-    let ext = match params["format"].as_str() {
-        Some("srt") => "srt",
-        Some("vtt") => "vtt",
-        _ => "txt",
-    };
-    let text = match payload.json() {
-        Some(body) => body["text"].as_str().map(str::to_string).unwrap_or_else(|| body.to_string()),
-        None => String::from_utf8_lossy(&payload.bytes).into_owned(),
-    };
-    (text, ext)
 }
 
 async fn download(gw: &Gateway, url: &str) -> Result<Vec<u8>, String> {
@@ -373,14 +346,45 @@ async fn download(gw: &Gateway, url: &str) -> Result<Vec<u8>, String> {
     Ok(response.bytes().await.map_err(|_| FAILED)?.to_vec())
 }
 
-async fn video(media: &Arc<Media>, gw: &Gateway, id: &str, body: &Body) -> Result<(), String> {
+const SILENT: &str = "这个模型不出声音，已改成无声视频（按无声收费）。";
+const NO_TRACK: &str = "成片里没有声音：这个模型这次没有出声音。";
+const NEEDS_OTHER_MODEL: &str = "这个模型不出声音，这次没有生成、不收费。告诉用户：要声音就换一个能出声的模型（pontex_list_models 能看到可用的），\
+不在意声音就做成无声的（audio=false）。";
+const AUDIO_ONLY: &str = "这个模型只能出带声音的视频，这次没有生成、不收费。告诉用户：要无声就换一个模型（pontex_list_models 能看到可用的），\
+或者就用带声音的。";
+
+/// 视频：提交、等成片、下载。默认带声音；模型不出声音时，Agent 没指定声音的改成无声重做，指定了的照实说。
+async fn video(media: &Arc<Media>, gw: &Gateway, id: &str, body: &Value) -> Result<(), String> {
+    let mut body = body.clone();
+    loop {
+        let job = submit(media, gw, id, &mut body).await?;
+        let recorded = job.clone();
+        media.jobs.update(id, |g| g.job = Some(recorded));
+        match outcome(gw, &job).await {
+            Ended::Succeeded => return save_video(media, gw, id, &job).await,
+            // 有的线路扣费前查不出模型出不出声音，要等上游拒绝（网关全额退回）才知道：默认带声音的改成无声再交一次。
+            Ended::Failed(view) if refused_audio(&view) && go_silent(media, id) => {
+                body["generate_audio"] = Value::Bool(false);
+            }
+            Ended::Failed(view) if refused_audio(&view) && wants_audio(media, id) => return Err(NEEDS_OTHER_MODEL.into()),
+            Ended::Failed(view) => return Err(failure(&view)),
+        }
+    }
+}
+
+fn wants_audio(media: &Media, id: &str) -> bool {
+    media.jobs.get(id).and_then(|g| g.audio).is_some_and(|a| a.on)
+}
+
+/// 交给网关，拿到任务号。
+async fn submit(media: &Arc<Media>, gw: &Gateway, id: &str, body: &mut Value) -> Result<String, String> {
     let started = Instant::now();
-    let job = loop {
+    loop {
         let request_id = begin_attempt(media, id);
         match gw.post("/v1/videos", body, &request_id, 120).await {
             Sent::Reply(response) if response.status().is_success() => {
                 let view: Value = response.json().await.map_err(|_| gateway::lost(&request_id))?;
-                break view["id"].as_str().ok_or_else(|| gateway::lost(&request_id))?.to_string();
+                return view["id"].as_str().map(str::to_string).ok_or_else(|| gateway::lost(&request_id));
             }
             // 同时在做的视频太多：网关已退回、没扣费。排队等一会儿再交，不打扰用户。
             Sent::Reply(response)
@@ -389,7 +393,21 @@ async fn video(media: &Arc<Media>, gw: &Gateway, id: &str, body: &Body) -> Resul
             {
                 tokio::time::sleep(Duration::from_secs(20)).await;
             }
-            Sent::Reply(response) => return Err(gateway::explain(response).await),
+            // 扣费前的预检拒绝都没扣费：声音对不上的按上面的规则处理，其余照实说。
+            Sent::Reply(response) => {
+                let rejection = gateway::Rejection::read(response).await;
+                if rejection.no_audio() && wants_audio(media, id) {
+                    if !go_silent(media, id) {
+                        return Err(NEEDS_OTHER_MODEL.into());
+                    }
+                    body["generate_audio"] = Value::Bool(false);
+                    continue;
+                }
+                if rejection.audio_only() && !wants_audio(media, id) {
+                    return Err(AUDIO_ONLY.into());
+                }
+                return Err(rejection.explain());
+            }
             Sent::Unreached if started.elapsed() < Duration::from_secs(60) => {
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
@@ -401,10 +419,26 @@ async fn video(media: &Arc<Media>, gw: &Gateway, id: &str, body: &Body) -> Resul
                 }
             }
         }
-    };
-    let recorded = job.clone();
-    media.jobs.update(id, |g| g.job = Some(recorded));
-    poll(media, gw, id, &job).await
+    }
+}
+
+/// 默认带声音、而模型不出声音：改成无声，记下原因。Agent 指定了要声音的不改（返回 false）。
+fn go_silent(media: &Media, id: &str) -> bool {
+    let default_on = media.jobs.get(id).and_then(|g| g.audio).is_some_and(|a| a.on && !a.chosen);
+    if default_on {
+        media.jobs.update(id, |g| {
+            g.audio = Some(Audio { on: false, chosen: false });
+            g.note = Some(SILENT.into());
+            g.job = None;
+        });
+    }
+    default_on
+}
+
+/// 上游因为声音拒绝了这个任务，而且已经全额退回（没退的不重做，免得多收）。
+fn refused_audio(view: &Value) -> bool {
+    view["usage"]["refunded"].as_bool() == Some(true)
+        && view["error"]["message"].as_str().is_some_and(|m| m.to_ascii_lowercase().contains("audio"))
 }
 
 /// 这个请求号有没有扣着费（已退回的不算）。问不到就接着问；半小时还问不到，按扣了处理（宁可请客服核实，也不重复扣）。
@@ -418,23 +452,40 @@ async fn charged(gw: &Gateway, request_id: &str) -> bool {
     true
 }
 
-async fn poll(media: &Media, gw: &Gateway, id: &str, job: &str) -> Result<(), String> {
+enum Ended {
+    Succeeded,
+    Failed(Value),
+}
+
+/// 等视频任务结束。网关找不到任务时当作失败（给出要联系客服的说法）。
+async fn outcome(gw: &Gateway, job: &str) -> Ended {
     loop {
         tokio::time::sleep(Duration::from_secs(8)).await;
         let Ok(response) = gw.get(&format!("/v1/videos/{job}"), 30).await else { continue };
         if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Err(format!("网关找不到视频任务 {job}，请用户联系 PonteX 客服。"));
+            let lost = format!("网关找不到视频任务 {job}，请用户联系 PonteX 客服");
+            return Ended::Failed(serde_json::json!({ "error": { "message": lost } }));
         }
         let Ok(view) = response.json::<Value>().await else { continue };
         match view["status"].as_str().unwrap_or_default() {
-            "succeeded" => return save_video(media, gw, id, job).await,
-            "failed" | "expired" => {
-                let why = view["error"]["message"].as_str().unwrap_or("视频没有生成成功");
-                let free = if view["usage"]["refunded"].as_bool() == Some(true) { "，这次不收费" } else { "" };
-                return Err(format!("{why}{free}。可以调整描述后重试。"));
-            }
+            "succeeded" => return Ended::Succeeded,
+            "failed" | "expired" => return Ended::Failed(view),
             _ => {}
         }
+    }
+}
+
+fn failure(view: &Value) -> String {
+    let why = view["error"]["message"].as_str().unwrap_or("视频没有生成成功");
+    let free = if view["usage"]["refunded"].as_bool() == Some(true) { "，这次不收费" } else { "" };
+    format!("{why}{free}。可以调整描述后重试。")
+}
+
+/// One 重开后接着等之前交上去的视频。
+async fn poll(media: &Media, gw: &Gateway, id: &str, job: &str) -> Result<(), String> {
+    match outcome(gw, job).await {
+        Ended::Succeeded => save_video(media, gw, id, job).await,
+        Ended::Failed(view) => Err(failure(&view)),
     }
 }
 
@@ -450,16 +501,46 @@ async fn save_video(media: &Media, gw: &Gateway, id: &str, job: &str) -> Result<
         _ => "mp4",
     };
     let path = reserve(&generation, ext)?;
-    // 先写成 .part，下完再改名：Agent 看到的文件一定是完整的。
+    // 先写成 .part，下完再改名：Agent 看到的文件一定是完整的。边写边看有没有音轨。
     let partial = path.with_extension(format!("{ext}.part"));
     let mut file = std::fs::File::create(&partial).map_err(|e| format!("存不进 {}：{e}", partial.display()))?;
+    let mut sound = SoundTrack::default();
     while let Some(chunk) = response.chunk().await.map_err(|_| format!("视频下载中断，请凭任务号 {job} 稍后再取。"))? {
+        sound.feed(&chunk);
         std::io::Write::write_all(&mut file, &chunk).map_err(|e| format!("存不进 {}：{e}", partial.display()))?;
     }
     drop(file);
     std::fs::rename(&partial, &path).map_err(|e| e.to_string())?;
-    media.jobs.finish(id, vec![path.display().to_string()], None);
+    // 要了声音、成片里却没有音轨：照实告诉 Agent，不当作有声的交付。
+    if generation.audio.is_some_and(|a| a.on) && !sound.found {
+        media.jobs.update(id, |g| g.note = Some(NO_TRACK.into()));
+    }
+    media.jobs.finish(id, vec![path.display().to_string()]);
     Ok(())
+}
+
+/// 成片里有没有音轨：MP4 / MOV 看 `hdlr` 盒子的类型是不是 `soun`，WebM 看有没有音频编码（`A_OPUS` 等）。
+/// 边下载边看，块与块之间留一小段，跨块的标记也认得出。
+#[derive(Default)]
+struct SoundTrack {
+    tail: Vec<u8>,
+    found: bool,
+}
+
+impl SoundTrack {
+    const KEEP: usize = 16;
+
+    fn feed(&mut self, chunk: &[u8]) {
+        if self.found {
+            return;
+        }
+        let mut window = std::mem::take(&mut self.tail);
+        window.extend_from_slice(chunk);
+        let mp4 = window.windows(16).any(|w| &w[..4] == b"hdlr" && &w[12..] == b"soun");
+        let webm = [b"A_OPUS".as_slice(), b"A_VORBIS", b"A_AAC"].iter().any(|codec| window.windows(codec.len()).any(|w| w == *codec));
+        self.found = mp4 || webm;
+        self.tail = window[window.len().saturating_sub(Self::KEEP)..].to_vec();
+    }
 }
 
 // ---------- 文件 ----------
@@ -471,32 +552,6 @@ fn image_ext(bytes: &[u8]) -> &'static str {
         [b'G', b'I', b'F', ..] => "gif",
         _ => "png",
     }
-}
-
-fn known_audio(format: &str) -> Option<&'static str> {
-    ["mp3", "wav", "ogg", "opus", "flac", "aac", "m4a", "pcm"].into_iter().find(|f| format.eq_ignore_ascii_case(f))
-}
-
-/// 音频的扩展名：先看网关给的类型，认不出再看文件头。
-fn audio_ext(content_type: &str, bytes: &[u8]) -> &'static str {
-    let by_type = match content_type.split(';').next().unwrap_or_default().trim() {
-        "audio/mpeg" | "audio/mp3" => Some("mp3"),
-        "audio/wav" | "audio/x-wav" | "audio/wave" => Some("wav"),
-        "audio/ogg" => Some("ogg"),
-        "audio/opus" => Some("opus"),
-        "audio/flac" => Some("flac"),
-        "audio/aac" => Some("aac"),
-        "audio/mp4" | "audio/x-m4a" => Some("m4a"),
-        "audio/pcm" | "audio/l16" => Some("pcm"),
-        _ => None,
-    };
-    by_type.unwrap_or(match bytes {
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'A', b'V', b'E', ..] => "wav",
-        [b'O', b'g', b'g', b'S', ..] => "ogg",
-        [b'f', b'L', b'a', b'C', ..] => "flac",
-        [_, _, _, _, b'f', b't', b'y', b'p', ..] => "m4a",
-        _ => "mp3",
-    })
 }
 
 fn write_new(generation: &Generation, ext: &str, bytes: &[u8]) -> Result<PathBuf, String> {
@@ -555,39 +610,51 @@ mod tests {
     }
 
     #[test]
-    fn file_types_follow_the_reply() {
+    fn image_types_follow_the_bytes() {
         assert_eq!(image_ext(&[0xFF, 0xD8, 0xFF]), "jpg");
         assert_eq!(image_ext(b"RIFF\0\0\0\0WEBPVP8"), "webp");
         assert_eq!(image_ext(b"\x89PNG"), "png");
-        assert_eq!(audio_ext("audio/mpeg", b""), "mp3");
-        assert_eq!(audio_ext("audio/wav; codecs=1", b""), "wav");
-        assert_eq!(audio_ext("application/octet-stream", b"OggS...."), "ogg");
-        assert_eq!(audio_ext("", b"RIFF\0\0\0\0WAVEfmt "), "wav");
-        assert_eq!(known_audio("WAV"), Some("wav"));
     }
 
     #[test]
-    fn music_streams_are_reassembled() {
-        let encode = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
-        let whole = encode(b"ID3 fake song");
-        let (a, b) = whole.split_at(8);
-        let sse = format!(
-            "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n",
-            serde_json::json!({ "choices": [{ "delta": { "audio": { "data": a } } }] }),
-            serde_json::json!({ "choices": [{ "delta": { "content": "" } }] }),
-            serde_json::json!({ "choices": [{ "delta": { "audio": { "data": b } } }] }),
-        );
-        assert_eq!(stream_audio(sse.as_bytes()).unwrap(), b"ID3 fake song");
-        assert!(stream_audio(b"data: [DONE]\n").is_none());
+    fn a_sound_track_is_found_even_across_download_chunks() {
+        let mp4 = b"....ftypisom....\0\0\0\x21hdlr\0\0\0\0\0\0\0\0soun\0\0\0\0SoundHandler....";
+        for split in 0..mp4.len() {
+            let mut track = SoundTrack::default();
+            track.feed(&mp4[..split]);
+            track.feed(&mp4[split..]);
+            assert!(track.found, "切在第 {split} 个字节");
+        }
+        let mut video_only = SoundTrack::default();
+        video_only.feed(b"....hdlr\0\0\0\0\0\0\0\0vide\0\0\0\0VideoHandler");
+        assert!(!video_only.found);
+        let mut webm = SoundTrack::default();
+        webm.feed(b"\x1aE\xdf\xa3...\x86\x85A_OPUS...");
+        assert!(webm.found);
     }
 
     #[test]
-    fn transcripts_keep_the_requested_format() {
-        let json = Payload { bytes: r#"{"text":"你好"}"#.as_bytes().to_vec(), content_type: "application/json".into() };
-        assert_eq!(transcript(&json, &Value::Null), ("你好".to_string(), "txt"));
-        let srt = Payload { bytes: b"1\n00:00:00,000 --> 00:00:01,000\nhi\n".to_vec(), content_type: "text/plain".into() };
-        let (text, ext) = transcript(&srt, &serde_json::json!({ "format": "srt" }));
-        assert_eq!(ext, "srt");
-        assert!(text.starts_with("1\n00:00"));
+    fn sound_is_on_unless_the_agent_says_otherwise() {
+        let mut none = serde_json::Map::new();
+        assert_eq!(video_audio(None, &mut none), Audio { on: true, chosen: false });
+        assert_eq!(video_audio(Some(false), &mut none), Audio { on: false, chosen: true });
+        // options 里照网关的名字写的也认，并且拿掉，由调用方统一写 generate_audio。
+        let mut options = serde_json::json!({ "generate_audio": "off", "size": "1280x720" }).as_object().unwrap().clone();
+        assert_eq!(video_audio(None, &mut options), Audio { on: false, chosen: true });
+        assert_eq!(options.keys().collect::<Vec<_>>(), ["size"]);
+        let mut alias = serde_json::json!({ "audio": true }).as_object().unwrap().clone();
+        assert_eq!(video_audio(None, &mut alias), Audio { on: true, chosen: true });
+        assert!(alias.is_empty());
+    }
+
+    #[test]
+    fn history_survives_records_of_kinds_that_no_longer_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = serde_json::to_value(Generation::new(Kind::Image, "", "m".into(), "p".into(), Value::Null, dir.path())).unwrap();
+        let mut gone = ok.clone();
+        gone["kind"] = "speech".into();
+        let parsed: Vec<Generation> = [gone, ok].into_iter().filter_map(|r| serde_json::from_value(r).ok()).collect();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].kind, Kind::Image);
     }
 }

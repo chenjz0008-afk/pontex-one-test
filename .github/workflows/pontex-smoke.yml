@@ -106,7 +106,7 @@ jobs:
           r=$(tr -d '\r' < out/report.txt)
           ok() { grep -Eq "$1" <<< "$r" || { echo "✗ 没有满足：$1"; exit 1; }; }
           ok '^install exit 0$'; ok '^alive: True'; ok '^instances: 1$'; ok '^uninstall exit 0  left: False$'
-          ok '^media mcp tools: 7$'
+          ok '^media mcp tools: 4$'
           echo "SMOKE OK" >> out/report.txt
       - uses: actions/upload-artifact@v4
         if: always()
@@ -165,7 +165,7 @@ jobs:
           r=$(cat out/report.txt)
           ok() { grep -Eq "$1" <<< "$r" || { echo "✗ 没有满足：$1"; exit 1; }; }
           ok '^codesign ok$'; ok '^alive: *[1-9]'; ok '^instances: *1$'; ok '^started by launchd: *[1-9]'
-          ok '^media mcp tools: *7$'
+          ok '^media mcp tools: *4$'
           test -s out/dmg-window.png || { echo "✗ 没有 DMG 窗口截图"; exit 1; }
           echo "SMOKE OK" >> out/report.txt
       - uses: actions/upload-artifact@v4

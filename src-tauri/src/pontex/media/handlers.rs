@@ -9,7 +9,6 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use super::gateway::{Body, Form};
 use super::jobs::{self, Generation, Kind, Status};
 use super::super::{places, upstream};
 use super::Media;
@@ -19,22 +18,16 @@ type Outcome = Result<(String, Value), String>;
 /// 每一类工具能用的模型类型（网关 `/v1/models` 的 `modality`），第一个模型就是默认的。
 const IMAGE: &[&str] = &["image"];
 const VIDEO: &[&str] = &["video"];
-const SPEECH: &[&str] = &["audio_speech"];
-const TRANSCRIPTION: &[&str] = &["audio_transcription"];
-/// 音乐两条路：`music`（如 Lyria）走对话接口的流式回复，`audio` 走音频生成接口（音乐、音效）。
-const MUSIC: &[&str] = &["music", "audio"];
 
-/// 同步生成最多陪 Agent 等这么久，再久就先回编号（各客户端的工具超时不一，Codex 默认 60 秒）。
+/// 出图最多陪 Agent 等这么久，再久就先回编号（各客户端的工具超时不一，Codex 默认 60 秒）。
 const WAIT: Duration = Duration::from_secs(45);
-/// 网关转写接口的上限。
-const MAX_AUDIO: u64 = 26 * 1024 * 1024;
 
 fn parse<T: DeserializeOwned>(args: Value) -> Result<T, String> {
     serde_json::from_value(args).map_err(|e| format!("参数不对：{e}"))
 }
 
 /// 开始一次生成，陪 Agent 等到 `ready` 或超时，再报告现在的样子。
-async fn launch(media: &Arc<Media>, generation: Generation, body: Body, ready: fn(&Generation) -> bool, wait: Duration) -> Outcome {
+async fn launch(media: &Arc<Media>, generation: Generation, body: Value, ready: fn(&Generation) -> bool, wait: Duration) -> Outcome {
     let id = jobs::start(media, generation, body);
     media.jobs.wait(std::slice::from_ref(&id), ready, wait).await;
     report(media, &id)
@@ -80,7 +73,7 @@ pub async fn image(media: &Arc<Media>, args: Value) -> Outcome {
         "/v1/images/edits"
     };
     let generation = Generation::new(Kind::Image, endpoint, model, a.prompt, params, &dir);
-    launch(media, generation, Body::Json(Value::Object(body)), finished, WAIT).await
+    launch(media, generation, Value::Object(body), finished, WAIT).await
 }
 
 #[derive(Deserialize)]
@@ -90,6 +83,8 @@ struct VideoArgs {
     duration: Option<f64>,
     resolution: Option<String>,
     aspect_ratio: Option<String>,
+    /// 要不要声音。不传就带（见 `jobs::video_audio`）；有的 Agent 照网关的名字写成 generate_audio，也收。
+    #[serde(alias = "generate_audio")]
     audio: Option<bool>,
     first_frame: Option<String>,
     output_dir: Option<String>,
@@ -109,7 +104,9 @@ pub async fn video(media: &Arc<Media>, args: Value) -> Outcome {
     body.insert("duration".into(), json!(a.duration.unwrap_or(5.0)));
     body.insert("resolution".into(), json!(a.resolution.unwrap_or_else(|| "720p".into())));
     put(&mut body, "aspect_ratio", a.aspect_ratio);
-    put(&mut body, "generate_audio", a.audio);
+    // 声音一律写明：网关不写就按无声做（也按无声收费），那样能出声的模型也只出无声片。
+    let audio = jobs::video_audio(a.audio, &mut body);
+    body.insert("generate_audio".into(), json!(audio.on));
     if let Some(frame) = a.first_frame {
         let url = image_input(media, &frame)?;
         body.insert(
@@ -117,120 +114,11 @@ pub async fn video(media: &Arc<Media>, args: Value) -> Outcome {
             json!([{ "type": "image_url", "image_url": { "url": url }, "frame_type": "first_frame" }]),
         );
     }
-    let generation = Generation::new(Kind::Video, "/v1/videos", model, a.prompt, params, &dir);
+    let mut generation = Generation::new(Kind::Video, "/v1/videos", model, a.prompt, params, &dir);
+    generation.audio = Some(audio);
     // 等到网关接下任务（几秒）就回，不等成片。
     let accepted: fn(&Generation) -> bool = |g| g.job.is_some() || g.status != Status::Running;
-    launch(media, generation, Body::Json(Value::Object(body)), accepted, Duration::from_secs(30)).await
-}
-
-// ---------- 音频 ----------
-
-#[derive(Deserialize)]
-struct SpeechArgs {
-    text: String,
-    model: Option<String>,
-    voice: Option<String>,
-    format: Option<String>,
-    speed: Option<f64>,
-    output_dir: Option<String>,
-    #[serde(default)]
-    options: Map<String, Value>,
-}
-
-pub async fn speech(media: &Arc<Media>, args: Value) -> Outcome {
-    let params = args.clone();
-    let a: SpeechArgs = parse(args)?;
-    let dir = output_dir(media, a.output_dir.as_deref())?;
-    let (model, _) = pick(media, a.model, SPEECH).await?;
-    let mut body = a.options;
-    body.insert("model".into(), json!(model));
-    body.insert("input".into(), json!(a.text));
-    put(&mut body, "voice", a.voice);
-    put(&mut body, "response_format", a.format);
-    put(&mut body, "speed", a.speed);
-    let generation = Generation::new(Kind::Speech, "/v1/audio/speech", model, a.text, params, &dir);
-    launch(media, generation, Body::Json(Value::Object(body)), finished, WAIT).await
-}
-
-#[derive(Deserialize)]
-struct MusicArgs {
-    prompt: String,
-    model: Option<String>,
-    lyrics: Option<String>,
-    instrumental: Option<bool>,
-    duration: Option<f64>,
-    output_dir: Option<String>,
-    #[serde(default)]
-    options: Map<String, Value>,
-}
-
-pub async fn music(media: &Arc<Media>, args: Value) -> Outcome {
-    let params = args.clone();
-    let a: MusicArgs = parse(args)?;
-    let dir = output_dir(media, a.output_dir.as_deref())?;
-    let (model, modality) = pick(media, a.model, MUSIC).await?;
-    let mut body = a.options;
-    body.insert("model".into(), json!(model));
-    let endpoint = if modality == "music" {
-        // 这类模型只有一段对话输入，也只能流式输出：歌词和「纯音乐」写进描述里。
-        let mut content = a.prompt.clone();
-        if let Some(lyrics) = &a.lyrics {
-            content.push_str(&format!("\n\n歌词：\n{lyrics}"));
-        }
-        if a.instrumental == Some(true) {
-            content.push_str("\n\n纯音乐，不要人声。");
-        }
-        body.insert("messages".into(), json!([{ "role": "user", "content": content }]));
-        body.insert("stream".into(), json!(true));
-        "/v1/chat/completions"
-    } else {
-        body.insert("prompt".into(), json!(a.prompt));
-        put(&mut body, "lyrics", a.lyrics);
-        put(&mut body, "instrumental", a.instrumental);
-        put(&mut body, "duration", a.duration);
-        body.insert("response_format".into(), json!("b64_json"));
-        "/v1/audio/generations"
-    };
-    let generation = Generation::new(Kind::Music, endpoint, model, a.prompt, params, &dir);
-    launch(media, generation, Body::Json(Value::Object(body)), finished, WAIT).await
-}
-
-#[derive(Deserialize)]
-struct TranscribeArgs {
-    file: String,
-    model: Option<String>,
-    language: Option<String>,
-    format: Option<String>,
-    prompt: Option<String>,
-    output_dir: Option<String>,
-    #[serde(default)]
-    options: Map<String, Value>,
-}
-
-pub async fn transcribe(media: &Arc<Media>, args: Value) -> Outcome {
-    let params = args.clone();
-    let a: TranscribeArgs = parse(args)?;
-    let dir = output_dir(media, a.output_dir.as_deref())?;
-    let path = local_file(media, &a.file)?;
-    let size = std::fs::metadata(&path).map_err(|e| format!("读不了「{}」：{e}", path.display()))?.len();
-    if size > MAX_AUDIO {
-        return Err(format!("「{}」超过 26 MB，先切成几段再分别转写。", path.display()));
-    }
-    let (model, _) = pick(media, a.model, TRANSCRIPTION).await?;
-    let bytes = std::fs::read(&path).map_err(|e| format!("读不了「{}」：{e}", path.display()))?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "audio".into());
-    let mut form = Form::new().text("model", &model).file("file", &name, audio_mime(&path), &bytes);
-    for (key, value) in [("language", a.language), ("prompt", a.prompt), ("response_format", a.format)] {
-        if let Some(value) = value {
-            form = form.text(key, &value);
-        }
-    }
-    for (key, value) in &a.options {
-        form = form.text(key, &value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string()));
-    }
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let generation = Generation::new(Kind::Transcript, "/v1/audio/transcriptions", model, stem, params, &dir);
-    launch(media, generation, form.finish(), finished, WAIT).await
+    launch(media, generation, Value::Object(body), accepted, Duration::from_secs(30)).await
 }
 
 // ---------- 查询 ----------
@@ -274,36 +162,18 @@ pub async fn get(media: &Arc<Media>, args: Value) -> Outcome {
 }
 
 pub async fn models(media: &Arc<Media>) -> Outcome {
-    let gw = media.gateway()?;
-    let list = gw.models().await?;
-    // 音色列表拿不到不影响别的。
-    let voices: Vec<Value> = gw
-        .voices()
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(_, _, status)| status == "ready")
-        .map(|(id, name, _)| json!({ "id": id, "name": name }))
-        .collect();
+    let list = media.gateway()?.models().await?;
     let of = |kinds: &[&str]| list.iter().filter(|(_, m)| kinds.contains(&m.as_str())).map(|(id, _)| id.clone()).collect::<Vec<_>>();
     let groups = [
         ("图片", "image", of(IMAGE)),
         ("视频", "video", of(VIDEO)),
-        ("配音", "speech", of(SPEECH)),
-        ("音乐和音效", "music", of(MUSIC)),
-        ("语音转文字", "transcription", of(TRANSCRIPTION)),
     ];
     let mut text: Vec<String> = groups
         .iter()
         .map(|(label, _, ids)| format!("{label}：{}", if ids.is_empty() { "无".into() } else { ids.join("、") }))
         .collect();
     text.push("（每类第一个是默认模型）".into());
-    if !voices.is_empty() {
-        let names = voices.iter().map(|v| format!("{}（{}）", v["id"].as_str().unwrap_or_default(), v["name"].as_str().unwrap_or_default()));
-        text.push(format!("企业的自定义音色，配音时传 voice：{}", names.collect::<Vec<_>>().join("、")));
-    }
-    let mut data: Map<String, Value> = groups.into_iter().map(|(_, key, ids)| (key.to_string(), json!(ids))).collect();
-    data.insert("voices".into(), Value::Array(voices));
+    let data: Map<String, Value> = groups.into_iter().map(|(_, key, ids)| (key.to_string(), json!(ids))).collect();
     Ok((text.join("\n"), Value::Object(data)))
 }
 
@@ -323,17 +193,16 @@ fn line(g: &Generation) -> String {
     match g.status {
         Status::Done => {
             let mut out = format!("{} {what}已完成，保存在：\n{}", g.id, g.files.join("\n"));
-            if let Some(text) = &g.text {
-                // 转写的文字直接给 Agent；太长的只给开头，全文在文件里。
-                let shown: String = text.chars().take(20_000).collect();
-                let more = if shown.len() < text.len() { "\n……（全文见文件）" } else { "" };
-                out.push_str(&format!("\n内容：\n{shown}{more}"));
+            if let Some(note) = &g.note {
+                out.push_str(&format!("\n注意：{note}"));
             }
             out
         }
         Status::Failed => format!("{} {what}没有成功：{}", g.id, g.error.as_deref().unwrap_or_default()),
         Status::Running if g.kind == Kind::Video => {
-            format!("{} 视频正在生成（{}），通常 1 到 5 分钟，完成后自动保存到 {}。", g.id, g.model, g.output_dir)
+            let sound = if g.audio.is_some_and(|a| a.on) { "带声音" } else { "无声" };
+            let note = g.note.as_deref().map(|n| format!("（{n}）")).unwrap_or_default();
+            format!("{} 视频正在生成（{}，{sound}），通常 1 到 5 分钟，完成后自动保存到 {}。{note}", g.id, g.model, g.output_dir)
         }
         Status::Running => format!("{} {what}还在进行（{}），完成后自动保存到 {}。", g.id, g.model, g.output_dir),
     }
@@ -389,7 +258,7 @@ fn image_input(media: &Media, value: &str) -> Result<String, String> {
     Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
-/// 本地文件：之前生成结果的编号、绝对路径；只给了文件名时，在下载、桌面、图片、音乐、影片这几个常见位置找。
+/// 本地图片：之前生成结果的编号、绝对路径；只给了文件名时，在下载、桌面、图片这几个常见位置找。
 fn local_file(media: &Media, value: &str) -> Result<PathBuf, String> {
     let value = value.trim();
     if let Some(g) = media.jobs.get(value) {
@@ -400,7 +269,7 @@ fn local_file(media: &Media, value: &str) -> Result<PathBuf, String> {
         path.is_file().then_some(path)
     } else {
         let home = upstream::home();
-        ["Downloads", "Desktop", "Pictures", "Music", "Movies", "Videos"]
+        ["Downloads", "Desktop", "Pictures"]
             .iter()
             .map(|dir| home.join(dir).join(&path))
             .find(|candidate| candidate.is_file())
@@ -410,17 +279,4 @@ fn local_file(media: &Media, value: &str) -> Result<PathBuf, String> {
 
 fn extension(path: &Path) -> String {
     path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase()
-}
-
-fn audio_mime(path: &Path) -> &'static str {
-    match extension(path).as_str() {
-        "mp3" | "mpga" | "mpeg" => "audio/mpeg",
-        "wav" => "audio/wav",
-        "m4a" | "mp4" | "aac" => "audio/mp4",
-        "flac" => "audio/flac",
-        "ogg" | "oga" | "opus" => "audio/ogg",
-        "webm" => "audio/webm",
-        "mov" => "video/quicktime",
-        _ => "application/octet-stream",
-    }
 }

@@ -1,5 +1,5 @@
-//! 用已连接的 Key 调网关现有的媒体接口：`/v1/models`、`/v1/images/*`、`/v1/videos`、`/v1/audio/*`、
-//! 音乐模型走的 `/v1/chat/completions`，以及 `/v1/results/{请求号}`（断线取件）、`/v1/usage/{请求号}`（有没有扣费）。
+//! 用已连接的 Key 调网关现有的媒体接口：`/v1/models`、`/v1/images/*`、`/v1/videos`，
+//! 以及 `/v1/results/{请求号}`（断线取件）、`/v1/usage/{请求号}`（有没有扣费）。
 //!
 //! 付费请求从不盲目重发：请求号由我们先定好再发；结果不确定时先查网关认不认这个请求号。
 
@@ -30,12 +30,6 @@ pub enum Sent {
     Unknown,
 }
 
-/// 一次请求的请求体：JSON，或上传文件用的表单。
-pub enum Body {
-    Json(Value),
-    Form { bytes: Vec<u8>, content_type: String },
-}
-
 /// 网关回的原样内容：同步媒体的回复，或凭请求号取回的暂存（取回的与原回复逐字节相同）。
 pub struct Payload {
     pub bytes: Vec<u8>,
@@ -51,47 +45,6 @@ impl Payload {
 
     pub fn json(&self) -> Option<Value> {
         serde_json::from_slice(&self.bytes).ok()
-    }
-}
-
-/// 上传文件用的 `multipart/form-data`。依赖里的 reqwest 没开 multipart，自己拼。
-pub struct Form {
-    boundary: String,
-    bytes: Vec<u8>,
-}
-
-impl Form {
-    pub fn new() -> Self {
-        Self { boundary: format!("pontex-{}", uuid::Uuid::new_v4().simple()), bytes: Vec::new() }
-    }
-
-    pub fn text(mut self, name: &str, value: &str) -> Self {
-        self.part(name, None, None);
-        self.bytes.extend_from_slice(value.as_bytes());
-        self.bytes.extend_from_slice(b"\r\n");
-        self
-    }
-
-    pub fn file(mut self, name: &str, filename: &str, mime: &str, data: &[u8]) -> Self {
-        self.part(name, Some(filename), Some(mime));
-        self.bytes.extend_from_slice(data);
-        self.bytes.extend_from_slice(b"\r\n");
-        self
-    }
-
-    fn part(&mut self, name: &str, filename: Option<&str>, mime: Option<&str>) {
-        let file = filename.map(|f| format!("; filename=\"{}\"", f.replace('"', "_"))).unwrap_or_default();
-        let head = format!("--{}\r\nContent-Disposition: form-data; name=\"{name}\"{file}\r\n", self.boundary);
-        self.bytes.extend_from_slice(head.as_bytes());
-        if let Some(mime) = mime {
-            self.bytes.extend_from_slice(format!("Content-Type: {mime}\r\n").as_bytes());
-        }
-        self.bytes.extend_from_slice(b"\r\n");
-    }
-
-    pub fn finish(mut self) -> Body {
-        self.bytes.extend_from_slice(format!("--{}--\r\n", self.boundary).as_bytes());
-        Body::Form { content_type: format!("multipart/form-data; boundary={}", self.boundary), bytes: self.bytes }
     }
 }
 
@@ -124,18 +77,16 @@ impl Gateway {
             .map_err(|_| NETWORK.to_string())
     }
 
-    pub async fn post(&self, path: &str, body: &Body, request_id: &str, timeout: u64) -> Sent {
-        let request = self
+    pub async fn post(&self, path: &str, body: &Value, request_id: &str, timeout: u64) -> Sent {
+        let sent = self
             .client
             .post(format!("{}{path}", self.origin))
             .bearer_auth(self.key.expose())
             .header("X-Pontex-Request-Id", request_id)
-            .timeout(Duration::from_secs(timeout));
-        let request = match body {
-            Body::Json(value) => request.json(value),
-            Body::Form { bytes, content_type } => request.header("content-type", content_type).body(bytes.clone()),
-        };
-        let sent = request.send().await;
+            .json(body)
+            .timeout(Duration::from_secs(timeout))
+            .send()
+            .await;
         match sent {
             Ok(response) => Sent::Reply(response),
             Err(error) if error.is_connect() => Sent::Unreached,
@@ -173,25 +124,7 @@ impl Gateway {
         }
     }
 
-    /// 企业自己的音色（克隆或设计出来的）：（音色号，名字，状态）。
-    pub async fn voices(&self) -> Result<Vec<(String, String, String)>, String> {
-        let response = self.get("/v1/audio/voices", 20).await?;
-        if !response.status().is_success() {
-            return Err(explain(response).await);
-        }
-        let body: Value = response.json().await.map_err(|_| NETWORK.to_string())?;
-        Ok(body["data"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| {
-                let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-                Some((v["id"].as_str()?.to_string(), text("name"), text("status")))
-            })
-            .collect())
-    }
-
-    /// 同步媒体的结果不确定时凭请求号取回（网关在客户端断开后照常生成并暂存 24 小时）。
+    /// 出图的结果不确定时凭请求号取回（网关在客户端断开后照常生成并暂存 24 小时）。
     pub async fn pickup(&self, request_id: &str) -> Pickup {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(30 * 60) {
@@ -231,29 +164,57 @@ pub fn reason(response: &Response) -> Option<String> {
     super::super::key::header(response, "x-pontex-reason")
 }
 
+/// 网关的一次拒绝：状态码、原因（`X-Pontex-Reason`）、原话。
+pub struct Rejection {
+    pub status: u16,
+    pub reason: String,
+    pub message: String,
+}
+
+impl Rejection {
+    pub async fn read(response: Response) -> Self {
+        let status = response.status().as_u16();
+        let reason = reason(&response).unwrap_or_default();
+        let message = response
+            .json::<Value>()
+            .await
+            .ok()
+            .and_then(|body| body["error"]["message"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        Self { status, reason, message }
+    }
+
+    /// 扣费前的预检说这个模型不出声音（只出无声）。
+    pub fn no_audio(&self) -> bool {
+        self.status == 400 && self.message.contains("does not generate audio")
+    }
+
+    /// 扣费前的预检说这个模型只出带声音的。
+    pub fn audio_only(&self) -> bool {
+        self.status == 400 && self.message.contains("always generates audio")
+    }
+
+    /// 把拒绝说成 Agent 能照着做的话。
+    pub fn explain(&self) -> String {
+        let message = &self.message;
+        match (self.status, self.reason.as_str()) {
+            (_, "CONTENT_BLOCKED") => "内容审核没有通过，这次不收费。换一种描述再试，不要原样重试。".into(),
+            (_, "INSUFFICIENT_BALANCE" | "WALLET_FROZEN" | "MEMBER_QUOTA_EXCEEDED" | "PERIOD_LIMIT_EXCEEDED") => {
+                "账户额度不足，这次没有生成。请用户在 PonteX 控制台充值或调整额度后再试。".into()
+            }
+            (401, _) => "PonteX One 里的 Key 已失效：请用户在 PonteX One 里重新连接。".into(),
+            (_, "MODEL_NOT_FOUND" | "MODEL_NOT_AVAILABLE" | "MODEL_AMBIGUOUS") => {
+                "这个模型现在不能用：用 pontex_list_models 看可用的模型，换一个再试。".into()
+            }
+            (413, _) => "图片太大，这次不收费：参考图、首帧建议 1 MB 以内，换一张小一点的再试。".into(),
+            (429, _) => "现在请求太多，稍等一会儿再试。".into(),
+            (400..=499, _) => format!("网关没有接受这些参数，这次不收费：{message}。按提示调整后再试。"),
+            _ => "PonteX 暂时不可用，这次不收费，稍后再试。".into(),
+        }
+    }
+}
+
 /// 把网关的拒绝说成 Agent 能照着做的话。
 pub async fn explain(response: Response) -> String {
-    let status = response.status();
-    let reason = reason(&response).unwrap_or_default();
-    let message = response
-        .json::<Value>()
-        .await
-        .ok()
-        .and_then(|body| body["error"]["message"].as_str().map(str::to_string))
-        .unwrap_or_default();
-    match (status.as_u16(), reason.as_str()) {
-        (_, "CONTENT_BLOCKED") => "内容审核没有通过，这次不收费。换一种描述再试，不要原样重试。".into(),
-        (_, "INSUFFICIENT_BALANCE" | "WALLET_FROZEN" | "MEMBER_QUOTA_EXCEEDED" | "PERIOD_LIMIT_EXCEEDED") => {
-            "账户额度不足，这次没有生成。请用户在 PonteX 控制台充值或调整额度后再试。".into()
-        }
-        (401, _) => "PonteX One 里的 Key 已失效：请用户在 PonteX One 里重新连接。".into(),
-        (_, "MODEL_NOT_FOUND" | "MODEL_NOT_AVAILABLE" | "MODEL_AMBIGUOUS") => {
-            "这个模型现在不能用：用 pontex_list_models 看可用的模型，换一个再试。".into()
-        }
-        (_, "AUDIO_UNSUPPORTED_MEDIA") => "音频文件读不出来，这次不收费。换成 wav、mp3、m4a、flac、ogg 或 webm 再试。".into(),
-        (413, _) => "文件太大，这次不收费：参考图、首帧建议 1 MB 以内，要转写的音频不超过 26 MB（长音频分段转写）。".into(),
-        (429, _) => "现在请求太多，稍等一会儿再试。".into(),
-        (400..=499, _) => format!("网关没有接受这些参数，这次不收费：{message}。按提示调整后再试。"),
-        _ => "PonteX 暂时不可用，这次不收费，稍后再试。".into(),
-    }
+    Rejection::read(response).await.explain()
 }

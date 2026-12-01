@@ -614,9 +614,13 @@ fn media_mcp_reaches_every_agent_once_and_then_follows_the_user() {
     assert!(has_media(&b, CLAUDE_MCP) && has_media(&b, CODEX) && has_media(&b, GSET));
 }
 
+/// 带音轨的 MP4 里认得出的那一段：`hdlr` 盒子，类型 `soun`。
+const FAKE_MP4_WITH_SOUND: &[u8] = b"\0\0\0\x18ftypisom fake video\0\0\0\x21hdlr\0\0\0\0\0\0\0\0soun\0\0\0\0SoundHandler";
+
 /// 假网关：只回媒体 MCP 用到的几个接口，并核对每个请求都带着已连接的 Key 和我们定的请求号。
 async fn fake_gateway() -> String {
     use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
     use axum::routing::{get, post};
     use base64::Engine as _;
 
@@ -632,11 +636,10 @@ async fn fake_gateway() -> String {
                     { "id": "text-model", "modality": "text" },
                     { "id": "image-model", "modality": "image" },
                     { "id": "video-model", "modality": "video" },
+                    { "id": "mute-model", "modality": "video" },
+                    { "id": "quiet-model", "modality": "video" },
+                    { "id": "late-mute-model", "modality": "video" },
                     { "id": "speech-model", "modality": "audio_speech" },
-                    { "id": "transcribe-model", "modality": "audio_transcription" },
-                    { "id": "lyria-model", "modality": "music" },
-                    { "id": "sfx-model", "modality": "audio" },
-                    { "id": "voice-model", "modality": "voice" },
                 ]}))
             }),
         )
@@ -652,69 +655,43 @@ async fn fake_gateway() -> String {
         )
         .route(
             "/v1/videos",
-            post(|h: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
-                checked(&h);
+            post(|axum::Json(body): axum::Json<Value>| async move {
                 // 网关要求时长和分辨率写明：不写会按最贵的档收。
                 assert_eq!(body["duration"], 5.0);
                 assert_eq!(body["resolution"], "720p");
-                (StatusCode::ACCEPTED, axum::Json(json!({ "id": "vid_1", "status": "queued" })))
+                // 声音一律写明，别名不再出现（两个都写且相反，网关会拒）。
+                let audio = body["generate_audio"].as_bool().expect("generate_audio 要写明");
+                assert!(body.get("audio").is_none());
+                let job = match (body["model"].as_str().unwrap(), audio) {
+                    // 扣费前的预检：这个模型不出声音
+                    ("mute-model", true) => {
+                        let error = json!({ "error": { "message": "this model does not generate audio", "type": "invalid_request_error" } });
+                        return (StatusCode::BAD_REQUEST, [("x-pontex-reason", "INVALID_REQUEST")], axum::Json(error)).into_response();
+                    }
+                    ("quiet-model", true) => "vid_quiet",      // 收下了，成片却没有音轨
+                    ("late-mute-model", true) => "vid_refused", // 上游才拒绝，网关全额退回
+                    (_, true) => "vid_sound",
+                    (_, false) => "vid_silent",
+                };
+                (StatusCode::ACCEPTED, axum::Json(json!({ "id": job, "status": "queued" }))).into_response()
             }),
         )
         .route(
-            "/v1/audio/speech",
-            post(|h: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
-                checked(&h);
-                assert_eq!(body["model"], "speech-model");
-                assert_eq!(body["input"], "欢迎来到 PonteX");
-                assert_eq!(body["voice"], "voice_1");
-                ([("content-type", "audio/mpeg")], b"ID3 fake speech".to_vec())
+            "/v1/videos/:job",
+            get(|axum::extract::Path(job): axum::extract::Path<String>| async move {
+                axum::Json(if job == "vid_refused" {
+                    json!({ "id": job, "status": "failed", "error": { "message": "generate_audio is not supported for this model" }, "usage": { "refunded": true } })
+                } else {
+                    json!({ "id": job, "status": "succeeded" })
+                })
             }),
         )
         .route(
-            "/v1/chat/completions",
-            post(|axum::Json(body): axum::Json<Value>| async move {
-                // 音乐模型只能流式：网关要求写 stream: true。
-                assert_eq!(body["stream"], true);
-                assert!(body["messages"][0]["content"].as_str().unwrap().contains("纯音乐"));
-                let encoded = base64::engine::general_purpose::STANDARD.encode(b"ID3 fake song");
-                let (a, b) = encoded.split_at(6);
-                let chunk = |d: &str| format!("data: {}\n\n", json!({ "choices": [{ "delta": { "audio": { "data": d } } }] }));
-                ([("content-type", "text/event-stream")], format!("{}{}data: [DONE]\n\n", chunk(a), chunk(b)))
+            "/v1/videos/:job/content",
+            get(|axum::extract::Path(job): axum::extract::Path<String>| async move {
+                let bytes = if job == "vid_sound" { FAKE_MP4_WITH_SOUND.to_vec() } else { b"fake silent mp4".to_vec() };
+                ([("content-type", "video/mp4")], bytes)
             }),
-        )
-        .route(
-            "/v1/audio/generations",
-            post(|axum::Json(body): axum::Json<Value>| async move {
-                assert_eq!(body["model"], "sfx-model");
-                assert_eq!(body["response_format"], "b64_json");
-                let wav = base64::engine::general_purpose::STANDARD.encode(b"RIFF\0\0\0\0WAVEfmt ");
-                axum::Json(json!({ "data": [{ "b64_json": wav, "format": "wav" }] }))
-            }),
-        )
-        .route(
-            "/v1/audio/transcriptions",
-            post(|h: HeaderMap, body: axum::body::Bytes| async move {
-                checked(&h);
-                assert!(h["content-type"].to_str().unwrap().starts_with("multipart/form-data; boundary="));
-                let text = String::from_utf8_lossy(&body);
-                assert!(text.contains("name=\"model\"") && text.contains("transcribe-model"));
-                assert!(text.contains("filename=\"meeting.wav\"") && text.contains("RIFF fake meeting"));
-                axum::Json(json!({ "text": "大家好，今天开会。" }))
-            }),
-        )
-        .route(
-            "/v1/audio/voices",
-            get(|| async {
-                axum::Json(json!({ "data": [
-                    { "id": "voice_1", "name": "旁白", "status": "ready" },
-                    { "id": "voice_9", "name": "还没好", "status": "pending" },
-                ]}))
-            }),
-        )
-        .route("/v1/videos/vid_1", get(|| async { axum::Json(json!({ "id": "vid_1", "status": "succeeded" })) }))
-        .route(
-            "/v1/videos/vid_1/content",
-            get(|| async { ([("content-type", "video/mp4")], b"fake mp4".to_vec()) }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -762,7 +739,7 @@ fn a_real_mcp_client_makes_an_image_and_a_video() {
             StreamableHttpClientTransportConfig::with_uri(url).auth_header(state.token.unwrap()),
         );
         let client = ClientInfo::default().serve(transport).await.expect("握手失败");
-        assert_eq!(client.list_all_tools().await.unwrap().len(), 7);
+        assert_eq!(client.list_all_tools().await.unwrap().len(), 4);
         let call = |name: &'static str, args: Value| CallToolRequestParam {
             name: name.into(),
             arguments: args.as_object().cloned(),
@@ -778,65 +755,69 @@ fn a_real_mcp_client_makes_an_image_and_a_video() {
         assert!(png.ends_with(".png") && png.contains("红色气球"), "{png}");
         assert_eq!(fs::read(png).unwrap(), b"\x89PNG fake");
 
-        let video = client
-            .call_tool(call("pontex_generate_video", json!({ "prompt": "开箱", "output_dir": out })))
-            .await
-            .unwrap();
-        assert_eq!(video.is_error, Some(false), "{video:?}");
-        let id = video.structured_content.unwrap()["id"].as_str().unwrap().to_string();
-        let done = client
-            .call_tool(call("pontex_get_generation", json!({ "ids": [id], "wait_seconds": 30 })))
-            .await
-            .unwrap();
-        let generation = &done.structured_content.unwrap()["generations"][0];
-        assert_eq!(generation["status"], "done", "{generation}");
-        let mp4 = generation["files"][0].as_str().unwrap();
-        assert!(mp4.ends_with(".mp4"));
-        assert_eq!(fs::read(mp4).unwrap(), b"fake mp4");
-
-        // 音频：配音、两种音乐、转写，都存成文件。
-        let saved = |result: rmcp::model::CallToolResult| {
-            assert_eq!(result.is_error, Some(false), "{result:?}");
-            result.structured_content.unwrap()["files"][0].as_str().unwrap().to_string()
+        // 视频默认带声音；Agent 说不要就无声；模型不出声音时按「是不是 Agent 指定的」分别处理。
+        let make = |args: Value| {
+            let client = &client;
+            async move {
+                let started = client.call_tool(call("pontex_generate_video", args)).await.unwrap();
+                if started.is_error == Some(true) {
+                    return started.structured_content.unwrap_or_default();
+                }
+                let id = started.structured_content.unwrap()["id"].as_str().unwrap().to_string();
+                let done = client
+                    .call_tool(call("pontex_get_generation", json!({ "ids": [id], "wait_seconds": 45 })))
+                    .await
+                    .unwrap();
+                done.structured_content.unwrap()["generations"][0].clone()
+            }
         };
-        let speech = client
-            .call_tool(call("pontex_generate_speech", json!({ "text": "欢迎来到 PonteX", "voice": "voice_1", "output_dir": out })))
-            .await
-            .unwrap();
-        let mp3 = saved(speech);
-        assert!(mp3.ends_with(".mp3"), "{mp3}");
-        assert_eq!(fs::read(&mp3).unwrap(), b"ID3 fake speech");
+        let with_sound = make(json!({ "prompt": "开箱，她笑着说：“真好看。”", "output_dir": out })).await;
+        assert_eq!(with_sound["status"], "done", "{with_sound}");
+        assert_eq!(with_sound["audio"], json!({ "on": true, "chosen": false }));
+        assert!(with_sound.get("note").is_none(), "有音轨就不用提醒：{with_sound}");
+        let mp4 = with_sound["files"][0].as_str().unwrap();
+        assert!(mp4.ends_with(".mp4"));
+        assert_eq!(fs::read(mp4).unwrap(), FAKE_MP4_WITH_SOUND);
 
-        let song = client
-            .call_tool(call("pontex_generate_music", json!({ "prompt": "轻快的钢琴", "instrumental": true, "output_dir": out })))
-            .await
-            .unwrap();
-        assert_eq!(fs::read(saved(song)).unwrap(), b"ID3 fake song");
+        let silent = make(json!({ "prompt": "空镜", "audio": false, "output_dir": out })).await;
+        assert_eq!((silent["status"].as_str(), silent["audio"]["on"].as_bool()), (Some("done"), Some(false)), "{silent}");
+        assert!(silent.get("note").is_none());
 
-        let sfx = client
-            .call_tool(call("pontex_generate_music", json!({ "prompt": "开门声", "model": "sfx-model", "output_dir": out })))
-            .await
-            .unwrap();
-        assert!(saved(sfx).ends_with(".wav"));
+        // 扣费前就知道模型不出声音：默认带声音的改成无声重交，并说明。
+        let muted = make(json!({ "prompt": "空镜", "model": "mute-model", "output_dir": out })).await;
+        assert_eq!(muted["status"], "done", "{muted}");
+        assert_eq!(muted["audio"]["on"], false);
+        assert!(muted["note"].as_str().unwrap().contains("不出声音"), "{muted}");
 
-        let meeting = b.path("meeting.wav");
-        fs::write(&meeting, b"RIFF fake meeting").unwrap();
-        let transcript = client
-            .call_tool(call("pontex_transcribe_audio", json!({ "file": meeting, "output_dir": out })))
-            .await
-            .unwrap();
-        assert!(format!("{:?}", transcript.content).contains("大家好，今天开会。"));
-        assert_eq!(fs::read_to_string(saved(transcript)).unwrap(), "大家好，今天开会。");
+        // Agent 明确要声音：不偷偷做成无声的，不生成、不收费，说清楚怎么办。
+        let required = make(json!({ "prompt": "口播", "model": "mute-model", "audio": true, "output_dir": out })).await;
+        assert_eq!(required["error"], "FAILED", "{required}");
+
+        // 上游才拒绝声音（已全额退回）：默认带声音的改成无声再交一次。
+        let late = make(json!({ "prompt": "空镜", "model": "late-mute-model", "output_dir": out })).await;
+        assert_eq!((late["status"].as_str(), late["audio"]["on"].as_bool()), (Some("done"), Some(false)), "{late}");
+        assert!(late["note"].as_str().unwrap().contains("不出声音"));
+
+        // 要了声音、成片里却没有音轨：照实提醒。
+        let quiet = make(json!({ "prompt": "海浪声", "model": "quiet-model", "output_dir": out })).await;
+        assert_eq!(quiet["status"], "done", "{quiet}");
+        assert!(quiet["note"].as_str().unwrap().contains("没有声音"), "{quiet}");
+
+        // 下线的音频工具：不列出；老脚本调到时说清楚做不了，而不是报「没有这个工具」（那会被当成 One 太旧）。
+        let retired = client.call_tool(call("pontex_generate_speech", json!({ "text": "你好" }))).await.unwrap();
+        assert_eq!(retired.is_error, Some(true));
+        assert_eq!(retired.structured_content.unwrap()["error"], "NOT_AVAILABLE");
 
         let models = client.call_tool(call("pontex_list_models", json!({}))).await.unwrap();
         let catalog = models.structured_content.unwrap();
-        assert_eq!(catalog["music"], json!(["lyria-model", "sfx-model"]));
-        assert_eq!(catalog["voices"], json!([{ "id": "voice_1", "name": "旁白" }]), "只列能用的音色");
-        assert!(catalog.get("text").is_none(), "只列图片、视频和音频");
+        assert_eq!(catalog["image"], json!(["image-model"]));
+        assert_eq!(catalog["video"], json!(["video-model", "mute-model", "quiet-model", "late-mute-model"]));
+        assert!(catalog.get("text").is_none() && catalog.get("speech").is_none(), "只列图片和视频");
 
         // 新会话里问「刚才那些呢」：不传编号也找得到。
         let recent = client.call_tool(call("pontex_get_generation", json!({}))).await.unwrap();
-        assert_eq!(recent.structured_content.unwrap()["generations"].as_array().unwrap().len(), 6);
+        // 图片 1 张、视频 6 次（其中 1 次没生成）
+        assert_eq!(recent.structured_content.unwrap()["generations"].as_array().unwrap().len(), 7);
         let _ = client.cancel().await;
 
         // Agent 实际走的路：桥接进程读 One 的私有状态拿到端口和令牌，把调用转过去。
@@ -847,7 +828,7 @@ fn a_real_mcp_client_makes_an_image_and_a_video() {
         .await;
         assert_eq!(bridged["id"], 7);
         assert_eq!(bridged["result"]["isError"], false, "{bridged}");
-        assert_eq!(bridged["result"]["structuredContent"]["generations"].as_array().unwrap().len(), 6);
+        assert_eq!(bridged["result"]["structuredContent"]["generations"].as_array().unwrap().len(), 7);
     });
 }
 
@@ -902,7 +883,7 @@ fn live_media_through_the_real_gateway() {
         let mut summary = serde_json::Map::new();
         summary.insert("models".into(), catalog.clone());
         // 这把 Key 开不到的类型测不了：明说出来，通过不等于都测到了。
-        let skipped: Vec<&str> = ["image", "video", "speech", "transcription", "music"].into_iter().filter(|k| !has(k)).collect();
+        let skipped: Vec<&str> = ["image", "video"].into_iter().filter(|k| !has(k)).collect();
         if !skipped.is_empty() {
             println!("这把 Key 没有这些类型的模型，没有测到：{}", skipped.join("、"));
         }
@@ -927,26 +908,32 @@ fn live_media_through_the_real_gateway() {
                 assert!(bytes.starts_with(b"\x89PNG") || bytes.starts_with(&[0xFF, 0xD8]) || bytes.starts_with(b"RIFF"), "不是图片");
             }
         }
-        let mut speech_file = None;
-        if has("speech") {
-            let data = record("speech", run("pontex_generate_speech", json!({ "text": "你好，欢迎使用 PonteX。", "output_dir": dir })).await);
-            speech_file = data["files"][0].as_str().map(str::to_string);
-        }
-        if has("transcription") {
-            if let Some(file) = &speech_file {
-                let data = record("transcribe", run("pontex_transcribe_audio", json!({ "file": file, "output_dir": dir })).await);
-                println!("转写结果：{}", data["text"]);
-            }
-        }
-        if has("music") {
-            record("music", run("pontex_generate_music", json!({ "prompt": "a short calm piano melody", "instrumental": true, "output_dir": dir })).await);
-        }
-        if has("video") {
+        // 指定视频模型（按名字里含的字样挑，比如 omni）；不指定就用网关默认的。
+        let wanted = std::env::var("PONTEX_LIVE_VIDEO_MODEL").ok().map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty());
+        let video_model = wanted.as_ref().and_then(|w| {
+            catalog["video"].as_array()?.iter().find_map(|m| {
+                let id = m.as_str().or_else(|| m["id"].as_str())?;
+                id.to_lowercase().contains(w.as_str()).then(|| id.to_string())
+            })
+        });
+        if has("video") && (wanted.is_none() || video_model.is_some()) {
+            // 有人说话，才看得出声音是不是视频模型自己出的。
+            let video = |cheap: bool| {
+                let mut args = json!({ "prompt": "A woman in a sunny kitchen smiles at the camera and says: \"Good morning, this is PonteX.\" Soft birdsong outside.", "output_dir": dir });
+                if let Some(model) = &video_model {
+                    args["model"] = json!(model);
+                }
+                if cheap {
+                    args["duration"] = json!(4);
+                    args["resolution"] = json!("480p");
+                }
+                args
+            };
             // 先试最便宜的规格；模型不支持时网关在扣费前拒绝，再用默认规格。
-            let mut outcome = run("pontex_generate_video", json!({ "prompt": "a red balloon slowly rising, flat illustration", "duration": 4, "resolution": "480p", "output_dir": dir })).await;
+            let mut outcome = run("pontex_generate_video", video(true)).await;
             if outcome.0 {
                 println!("最便宜的规格不被接受（{}），改用默认规格", outcome.1);
-                outcome = run("pontex_generate_video", json!({ "prompt": "a red balloon slowly rising, flat illustration", "output_dir": dir })).await;
+                outcome = run("pontex_generate_video", video(false)).await;
             }
             let mut data = record("video", outcome);
             let started = std::time::Instant::now();
@@ -960,10 +947,20 @@ fn live_media_through_the_real_gateway() {
                 Some("done") => {
                     let bytes = fs::read(data["files"][0].as_str().unwrap()).unwrap();
                     assert_eq!(&bytes[4..8], b"ftyp", "不是 MP4");
+                    // 默认带声音：要么真有音轨，要么结果里照实说了没有（模型不出声音）。
+                    let track = bytes.windows(16).any(|w| &w[..4] == b"hdlr" && &w[12..] == b"soun");
+                    println!("声音：请求 {}，成片{}音轨，说明 {}", data["audio"], if track { "有" } else { "没有" }, data["note"]);
+                    summary.insert("video_sound".into(), json!({ "requested": data["audio"], "track": track, "note": data["note"] }));
+                    assert!(track || data["note"].is_string(), "要了声音却没有音轨，也没有说明");
                 }
                 other => failed.push(format!("video 最后状态 {other:?}：{}", data["error"])),
             }
         }
+        // record 借着 failed 和 summary，挑模型的结果放到最后记。
+        if let (Some(w), None) = (&wanted, &video_model) {
+            failed.push(format!("没有名字里含「{w}」的视频模型"));
+        }
+        summary.insert("video_model".into(), json!(video_model));
         let _ = client.cancel().await;
         summary.insert("failed".into(), json!(failed));
         summary

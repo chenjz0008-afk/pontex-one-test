@@ -1,10 +1,14 @@
 name: PonteX media live
-# 用测试 Key 对真实网关把媒体 MCP 跑一遍（图片、配音、转写、音乐、视频各一次最便宜的）。
+# 用测试 Key 对真实网关把媒体 MCP 跑一遍（图片、视频各一次最便宜的）。
 # 只在打 pontex-media-live-* 标签或手动触发时跑；Key 从仓库密钥 PONTEX_TEST_KEY 读，测完就删掉密钥。
 on:
   push:
     tags: ["pontex-media-live-*"]
   workflow_dispatch:
+    inputs:
+      video_model:
+        description: 视频模型名字里含的字样（比如 omni），留空用仓库变量 PONTEX_LIVE_VIDEO_MODEL，再没有就用默认的
+        required: false
 concurrency:
   group: pontex-media-live
   cancel-in-progress: false
@@ -38,6 +42,7 @@ jobs:
         env:
           PONTEX_TEST_KEY: ${{ secrets.PONTEX_TEST_KEY }}
           PONTEX_LIVE_OUT: ${{ github.workspace }}/live-media-out
+          PONTEX_LIVE_VIDEO_MODEL: ${{ inputs.video_model || vars.PONTEX_LIVE_VIDEO_MODEL }}
         run: |
           if [ -z "$PONTEX_TEST_KEY" ]; then echo "没有配置 PONTEX_TEST_KEY，跳过"; exit 1; fi
           cargo test --manifest-path src-tauri/Cargo.toml --lib pontex::tests::live_media -- --ignored --nocapture --test-threads=1

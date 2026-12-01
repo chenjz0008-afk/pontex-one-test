@@ -28,7 +28,8 @@ use super::core::Core;
 pub use setup::MCP_ID;
 
 /// 工具契约的版本：加了工具升次版本号，改了工具名或参数含义升主版本号。技能附带的 pontex.py 按它判断 One 够不够新。
-pub const CONTRACT: &str = "1.1.0";
+/// 1.2.0 下线了没在真实网关上验证过的配音、音乐、转写（只剩图片和视频）：留下的工具名和参数都没变，所以不升主版本号，老脚本出图、出视频照常。
+pub const CONTRACT: &str = "1.2.0";
 
 /// 第一次用的本机端口；被占了就让系统给一个，记下来下次接着用。
 const DEFAULT_PORT: u16 = 47321;

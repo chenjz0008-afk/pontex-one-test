@@ -217,8 +217,9 @@ async function putJson(path, value) {
   const body = `${JSON.stringify(value, null, 2)}\n`;
   const dirName = path.slice(0, path.lastIndexOf("/"));
   const name = path.slice(path.lastIndexOf("/") + 1);
+  // 网站部署会把目录属主改成 www-data：和上传版本目录一样，先把目录收回到自己名下再写（文件本身照旧原子替换、旧的留底）。
   await retry(name, async () =>
-    ssh(`mkdir -p ${dirName} && cat > ${dirName}/.${name}.new && { [ ! -f ${path} ] || cp --remove-destination ${path} ${dirName}/.${name}.prev; } && mv ${dirName}/.${name}.new ${path}`, body),
+    ssh(`sudo mkdir -p ${dirName} && sudo chown $(id -un):$(id -gn) ${dirName} && cat > ${dirName}/.${name}.new && { [ ! -f ${path} ] || cp --remove-destination ${path} ${dirName}/.${name}.prev; } && mv ${dirName}/.${name}.new ${path}`, body),
   );
 }
 
