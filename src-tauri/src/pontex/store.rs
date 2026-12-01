@@ -1,6 +1,6 @@
 //! PonteX 自己的状态（`~/.pontex-one/pontex-state.json`）。不进上游数据库，不占它的 schema 版本号。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,19 @@ pub struct Store {
     pub install_id: Option<String>,
     /// 上次启动后正常跑满了一分钟。没跑满（比如一启动就崩）就马上查更新，等修复版。
     pub ran_ok: bool,
+    pub media: MediaState,
+}
+
+/// 媒体 MCP（`media` 模块）的本机状态。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MediaState {
+    /// 本机令牌：只在这台电脑上有效，写进各 Agent 的 MCP 配置，不是 Key。
+    pub token: Option<String>,
+    /// 上次用的本机端口；占不到时换一个，各 Agent 的配置跟着改。
+    pub port: Option<u16>,
+    /// 已经替用户打开过的 Agent。每个只自动打开一次，之后开关都听用户的。
+    pub enabled_once: BTreeSet<AgentId>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

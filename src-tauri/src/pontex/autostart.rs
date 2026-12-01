@@ -21,7 +21,7 @@ fn command(exe: &Path, windows: bool) -> String {
 }
 
 /// 会一直在这里的位置。直接从 DMG 里打开、或被系统隔离运行时，路径下次就没了。
-fn lasting(exe: &Path) -> bool {
+pub(super) fn lasting(exe: &Path) -> bool {
     !exe.starts_with("/Volumes") && !exe.components().any(|c| c.as_os_str() == "AppTranslocation")
 }
 

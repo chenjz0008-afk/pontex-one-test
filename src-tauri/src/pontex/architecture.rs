@@ -5,7 +5,7 @@ use std::path::Path;
 
 fn sources() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pontex");
-    [dir.clone(), dir.join("installer")]
+    [dir.clone(), dir.join("installer"), dir.join("media")]
         .into_iter()
         .flat_map(|d| fs::read_dir(d).unwrap().flatten())
         .filter(|e| e.path().extension().is_some_and(|x| x == "rs"))

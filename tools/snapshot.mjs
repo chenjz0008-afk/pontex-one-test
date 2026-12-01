@@ -49,7 +49,8 @@ function replaceOnce(text, pattern, replacement) {
 }
 
 // 工作流只留打包、测试用的 pontex-*；上游同步是定时任务、会开 PR，只在 PonteX_One 里跑。
-const SKIP = new Set([".github/workflows/pontex-upstream-sync.yml"]);
+// 交接文档写的是内部安排，不进公开的测试仓库。
+const SKIP = new Set([".github/workflows/pontex-upstream-sync.yml", "pontex/HANDOFF.md"]);
 const keep = (path) => !SKIP.has(path) && (!path.startsWith(".github/workflows/") || /^\.github\/workflows\/pontex-[^/]+$/.test(path));
 const files = git(ROOT, ["ls-tree", "-r", "--name-only", "HEAD"]).split("\n").filter(Boolean).filter(keep);
 const wanted = new Set(files);

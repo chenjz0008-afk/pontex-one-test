@@ -114,6 +114,16 @@ pub fn workbuddy_models() -> PathBuf {
 pub fn skills_dir(id: AgentId) -> Result<PathBuf, String> {
     crate::services::SkillService::get_app_skills_dir(&app(id)).map_err(err)
 }
+/// 引擎把 MCP 写进的那个文件：用来确认某一条真的写进去了。
+pub fn mcp_file(id: AgentId) -> PathBuf {
+    match id {
+        AgentId::ClaudeCode => crate::config::get_claude_mcp_path(),
+        AgentId::Codex => codex_config(),
+        AgentId::GeminiCli => gemini_settings(),
+        AgentId::GrokBuild => grok_config(),
+        AgentId::Workbuddy => crate::mcp::workbuddy::config_path(),
+    }
+}
 
 pub fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     crate::config::atomic_write_private(path, data).map_err(err)

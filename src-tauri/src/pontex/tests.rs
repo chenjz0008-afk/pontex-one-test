@@ -554,3 +554,416 @@ fn nothing_we_persist_outside_the_engine_contains_the_key() {
     assert!(!fs::read_to_string(super::store::path()).unwrap().contains(K1));
     assert!(!serde_json::to_string(&core.snapshot()).unwrap().contains(K1));
 }
+
+// ---------- 媒体 MCP ----------
+
+const CLAUDE_MCP: &str = ".claude.json";
+const ONE: &str = "/Applications/PonteX One.app/Contents/MacOS/pontex-one";
+
+fn has_media(b: &Box_, file: &str) -> bool {
+    b.read(file).contains(super::media::bridge::ARG)
+}
+
+#[test]
+#[serial_test::serial]
+fn media_mcp_reaches_every_agent_once_and_then_follows_the_user() {
+    use super::media::{setup::ensure, MCP_ID};
+    let exe = Path::new(ONE);
+    let b = Box_::new();
+    user_with_official_keys(&b);
+    // Grok 装着、但还没有配置目录（刚装好、没打开过）。
+    fs::remove_dir_all(b.path(".grok")).unwrap();
+    let core = b.core(&[AgentId::ClaudeCode, AgentId::Codex, AgentId::GrokBuild]);
+
+    // 没连 Key：一个字都不写。
+    ensure(&core, exe).unwrap();
+    assert!(!has_media(&b, CLAUDE_MCP) && !has_media(&b, CODEX));
+
+    // 连上 Key：装着的都配上；没装的 Gemini 不碰。
+    connect(&core, K1);
+    ensure(&core, exe).unwrap();
+    assert!(has_media(&b, CLAUDE_MCP) && has_media(&b, CODEX));
+    assert!(b.read(CODEX).contains("[mcp_servers.x]"), "用户自己的 MCP 原样保留");
+    assert!(!has_media(&b, GSET));
+
+    // 用户在 Codex 里关掉：之后怎么检测都不再打开。
+    core.engine().mcp_toggle(MCP_ID, AgentId::Codex, false).unwrap();
+    ensure(&core, exe).unwrap();
+    assert!(!has_media(&b, CODEX));
+
+    // 后装的 Gemini 检测到就配上；Grok 有了配置目录就补写。
+    core.set_install(AgentId::GeminiCli, Install::Installed { version: None });
+    b.put(GROK, "theme = \"dark\"\n");
+    ensure(&core, exe).unwrap();
+    assert!(has_media(&b, GSET) && has_media(&b, GROK));
+    assert!(!has_media(&b, CODEX));
+
+    // One 换了位置：开着的跟着改，关着的仍然关着。配置里没有任何凭据。
+    ensure(&core, Path::new("/Users/me/Applications/PonteX One.app/Contents/MacOS/pontex-one")).unwrap();
+    assert!(b.read(CLAUDE_MCP).contains("/Users/me/Applications/PonteX One.app"));
+    assert!(!has_media(&b, CODEX));
+    assert!(!b.read(CLAUDE_MCP).contains(K1));
+
+    // 全部断开：从所有 Agent 撤掉；再连上又全部配上。
+    core.disconnect(None);
+    for file in [CLAUDE_MCP, CODEX, GSET, GROK] {
+        assert!(!has_media(&b, file), "{file}");
+    }
+    connect(&core, K2);
+    ensure(&core, exe).unwrap();
+    assert!(has_media(&b, CLAUDE_MCP) && has_media(&b, CODEX) && has_media(&b, GSET));
+}
+
+/// 假网关：只回媒体 MCP 用到的几个接口，并核对每个请求都带着已连接的 Key 和我们定的请求号。
+async fn fake_gateway() -> String {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::{get, post};
+    use base64::Engine as _;
+
+    fn checked(headers: &HeaderMap) {
+        assert_eq!(headers["authorization"], format!("Bearer {K1}"));
+    }
+    let app = axum::Router::new()
+        .route(
+            "/v1/models",
+            get(|h: HeaderMap| async move {
+                checked(&h);
+                axum::Json(json!({ "data": [
+                    { "id": "text-model", "modality": "text" },
+                    { "id": "image-model", "modality": "image" },
+                    { "id": "video-model", "modality": "video" },
+                    { "id": "speech-model", "modality": "audio_speech" },
+                    { "id": "transcribe-model", "modality": "audio_transcription" },
+                    { "id": "lyria-model", "modality": "music" },
+                    { "id": "sfx-model", "modality": "audio" },
+                    { "id": "voice-model", "modality": "voice" },
+                ]}))
+            }),
+        )
+        .route(
+            "/v1/images/generations",
+            post(|h: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+                checked(&h);
+                assert!(h["x-pontex-request-id"].to_str().unwrap().starts_with("one-"));
+                assert_eq!(body["model"], "image-model");
+                let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG fake");
+                axum::Json(json!({ "data": [{ "b64_json": png }] }))
+            }),
+        )
+        .route(
+            "/v1/videos",
+            post(|h: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+                checked(&h);
+                // 网关要求时长和分辨率写明：不写会按最贵的档收。
+                assert_eq!(body["duration"], 5.0);
+                assert_eq!(body["resolution"], "720p");
+                (StatusCode::ACCEPTED, axum::Json(json!({ "id": "vid_1", "status": "queued" })))
+            }),
+        )
+        .route(
+            "/v1/audio/speech",
+            post(|h: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+                checked(&h);
+                assert_eq!(body["model"], "speech-model");
+                assert_eq!(body["input"], "欢迎来到 PonteX");
+                assert_eq!(body["voice"], "voice_1");
+                ([("content-type", "audio/mpeg")], b"ID3 fake speech".to_vec())
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(|axum::Json(body): axum::Json<Value>| async move {
+                // 音乐模型只能流式：网关要求写 stream: true。
+                assert_eq!(body["stream"], true);
+                assert!(body["messages"][0]["content"].as_str().unwrap().contains("纯音乐"));
+                let encoded = base64::engine::general_purpose::STANDARD.encode(b"ID3 fake song");
+                let (a, b) = encoded.split_at(6);
+                let chunk = |d: &str| format!("data: {}\n\n", json!({ "choices": [{ "delta": { "audio": { "data": d } } }] }));
+                ([("content-type", "text/event-stream")], format!("{}{}data: [DONE]\n\n", chunk(a), chunk(b)))
+            }),
+        )
+        .route(
+            "/v1/audio/generations",
+            post(|axum::Json(body): axum::Json<Value>| async move {
+                assert_eq!(body["model"], "sfx-model");
+                assert_eq!(body["response_format"], "b64_json");
+                let wav = base64::engine::general_purpose::STANDARD.encode(b"RIFF\0\0\0\0WAVEfmt ");
+                axum::Json(json!({ "data": [{ "b64_json": wav, "format": "wav" }] }))
+            }),
+        )
+        .route(
+            "/v1/audio/transcriptions",
+            post(|h: HeaderMap, body: axum::body::Bytes| async move {
+                checked(&h);
+                assert!(h["content-type"].to_str().unwrap().starts_with("multipart/form-data; boundary="));
+                let text = String::from_utf8_lossy(&body);
+                assert!(text.contains("name=\"model\"") && text.contains("transcribe-model"));
+                assert!(text.contains("filename=\"meeting.wav\"") && text.contains("RIFF fake meeting"));
+                axum::Json(json!({ "text": "大家好，今天开会。" }))
+            }),
+        )
+        .route(
+            "/v1/audio/voices",
+            get(|| async {
+                axum::Json(json!({ "data": [
+                    { "id": "voice_1", "name": "旁白", "status": "ready" },
+                    { "id": "voice_9", "name": "还没好", "status": "pending" },
+                ]}))
+            }),
+        )
+        .route("/v1/videos/vid_1", get(|| async { axum::Json(json!({ "id": "vid_1", "status": "succeeded" })) }))
+        .route(
+            "/v1/videos/vid_1/content",
+            get(|| async { ([("content-type", "video/mp4")], b"fake mp4".to_vec()) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tauri::async_runtime::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    origin
+}
+
+#[test]
+#[serial_test::serial]
+fn a_real_mcp_client_makes_an_image_and_a_video() {
+    use rmcp::model::{CallToolRequestParam, ClientInfo};
+    use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+    use rmcp::transport::StreamableHttpClientTransport;
+    use rmcp::ServiceExt;
+
+    let b = Box_::new();
+    let core = std::sync::Arc::new(b.core(&[AgentId::ClaudeCode]));
+    connect(&core, K1);
+    let out = b.path("project/pontex-output");
+    tauri::async_runtime::block_on(async move {
+        let gateway = fake_gateway().await;
+        let _env = crate::test_support::EnvVars::new().set("PONTEX_ONE_DEV_API", &gateway);
+        let _media = super::media::Media::start(core.clone()).await.expect("媒体 MCP 没起来");
+        let state = core.media_state();
+        let url = format!("http://127.0.0.1:{}/mcp", state.port.unwrap());
+
+        // 没有本机令牌、或者来自网页的请求都进不来。
+        let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+        // 这台电脑可能开着系统代理：本机请求一律直连（桥接也是这样连 One 的）。
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert_eq!(http.post(&url).json(&ping).send().await.unwrap().status(), 401);
+        let from_web = http
+            .post(&url)
+            .bearer_auth(state.token.clone().unwrap())
+            .header("origin", "https://evil.example")
+            .json(&ping)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(from_web.status(), 403);
+
+        // 用官方 SDK 的客户端，像 Agent 一样连进来。
+        let transport = StreamableHttpClientTransport::with_client(
+            http.clone(),
+            StreamableHttpClientTransportConfig::with_uri(url).auth_header(state.token.unwrap()),
+        );
+        let client = ClientInfo::default().serve(transport).await.expect("握手失败");
+        assert_eq!(client.list_all_tools().await.unwrap().len(), 7);
+        let call = |name: &'static str, args: Value| CallToolRequestParam {
+            name: name.into(),
+            arguments: args.as_object().cloned(),
+        };
+
+        let image = client
+            .call_tool(call("pontex_generate_image", json!({ "prompt": "红色气球", "output_dir": out })))
+            .await
+            .unwrap();
+        assert_eq!(image.is_error, Some(false), "{image:?}");
+        let files = image.structured_content.as_ref().unwrap()["files"].clone();
+        let png = files[0].as_str().unwrap();
+        assert!(png.ends_with(".png") && png.contains("红色气球"), "{png}");
+        assert_eq!(fs::read(png).unwrap(), b"\x89PNG fake");
+
+        let video = client
+            .call_tool(call("pontex_generate_video", json!({ "prompt": "开箱", "output_dir": out })))
+            .await
+            .unwrap();
+        assert_eq!(video.is_error, Some(false), "{video:?}");
+        let id = video.structured_content.unwrap()["id"].as_str().unwrap().to_string();
+        let done = client
+            .call_tool(call("pontex_get_generation", json!({ "ids": [id], "wait_seconds": 30 })))
+            .await
+            .unwrap();
+        let generation = &done.structured_content.unwrap()["generations"][0];
+        assert_eq!(generation["status"], "done", "{generation}");
+        let mp4 = generation["files"][0].as_str().unwrap();
+        assert!(mp4.ends_with(".mp4"));
+        assert_eq!(fs::read(mp4).unwrap(), b"fake mp4");
+
+        // 音频：配音、两种音乐、转写，都存成文件。
+        let saved = |result: rmcp::model::CallToolResult| {
+            assert_eq!(result.is_error, Some(false), "{result:?}");
+            result.structured_content.unwrap()["files"][0].as_str().unwrap().to_string()
+        };
+        let speech = client
+            .call_tool(call("pontex_generate_speech", json!({ "text": "欢迎来到 PonteX", "voice": "voice_1", "output_dir": out })))
+            .await
+            .unwrap();
+        let mp3 = saved(speech);
+        assert!(mp3.ends_with(".mp3"), "{mp3}");
+        assert_eq!(fs::read(&mp3).unwrap(), b"ID3 fake speech");
+
+        let song = client
+            .call_tool(call("pontex_generate_music", json!({ "prompt": "轻快的钢琴", "instrumental": true, "output_dir": out })))
+            .await
+            .unwrap();
+        assert_eq!(fs::read(saved(song)).unwrap(), b"ID3 fake song");
+
+        let sfx = client
+            .call_tool(call("pontex_generate_music", json!({ "prompt": "开门声", "model": "sfx-model", "output_dir": out })))
+            .await
+            .unwrap();
+        assert!(saved(sfx).ends_with(".wav"));
+
+        let meeting = b.path("meeting.wav");
+        fs::write(&meeting, b"RIFF fake meeting").unwrap();
+        let transcript = client
+            .call_tool(call("pontex_transcribe_audio", json!({ "file": meeting, "output_dir": out })))
+            .await
+            .unwrap();
+        assert!(format!("{:?}", transcript.content).contains("大家好，今天开会。"));
+        assert_eq!(fs::read_to_string(saved(transcript)).unwrap(), "大家好，今天开会。");
+
+        let models = client.call_tool(call("pontex_list_models", json!({}))).await.unwrap();
+        let catalog = models.structured_content.unwrap();
+        assert_eq!(catalog["music"], json!(["lyria-model", "sfx-model"]));
+        assert_eq!(catalog["voices"], json!([{ "id": "voice_1", "name": "旁白" }]), "只列能用的音色");
+        assert!(catalog.get("text").is_none(), "只列图片、视频和音频");
+
+        // 新会话里问「刚才那些呢」：不传编号也找得到。
+        let recent = client.call_tool(call("pontex_get_generation", json!({}))).await.unwrap();
+        assert_eq!(recent.structured_content.unwrap()["generations"].as_array().unwrap().len(), 6);
+        let _ = client.cancel().await;
+
+        // Agent 实际走的路：桥接进程读 One 的私有状态拿到端口和令牌，把调用转过去。
+        let bridged = super::media::bridge::forward(json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": "pontex_get_generation", "arguments": {} }
+        }))
+        .await;
+        assert_eq!(bridged["id"], 7);
+        assert_eq!(bridged["result"]["isError"], false, "{bridged}");
+        assert_eq!(bridged["result"]["structuredContent"]["generations"].as_array().unwrap().len(), 6);
+    });
+}
+
+/// 用真实网关把媒体 MCP 从头到尾跑一遍：只在 CI 里、用测试 Key 跑（`.github/workflows/pontex-media-live.yml`），本机不跑。
+///
+///   PONTEX_TEST_KEY=px-… PONTEX_LIVE_OUT=<目录> cargo test --lib pontex::tests::live_media -- --ignored --nocapture
+///
+/// 每类生成只做最小、最便宜的一次；这把 Key 没开通的类型记为跳过。成品和 summary.json 写进 PONTEX_LIVE_OUT 供人工抽查。
+#[test]
+#[ignore = "要测试 Key，只在 CI 里跑"]
+#[serial_test::serial]
+fn live_media_through_the_real_gateway() {
+    use rmcp::model::{CallToolRequestParam, ClientInfo};
+    use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+    use rmcp::transport::StreamableHttpClientTransport;
+    use rmcp::ServiceExt;
+
+    let raw = std::env::var("PONTEX_TEST_KEY").expect("需要 PONTEX_TEST_KEY");
+    let out = std::env::var("PONTEX_LIVE_OUT").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir().join("pontex-live"));
+    fs::create_dir_all(&out).unwrap();
+    let b = Box_::new();
+    let core = std::sync::Arc::new(b.core(&[]));
+    let secret = key::parse(&raw).expect("测试 Key 格式不对");
+    let report = tauri::async_runtime::block_on(key::check(&secret));
+    assert!(report.usable, "测试 Key 不可用：{:?}", report.reason);
+    core.connect(&secret, &report, &[]);
+    assert!(core.stored_key().is_some(), "连上 Key 之后应该能取到");
+
+    let summary = tauri::async_runtime::block_on(async {
+        let _media = super::media::Media::start(core.clone()).await.expect("媒体 MCP 没起来");
+        let state = core.media_state();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let transport = StreamableHttpClientTransport::with_client(
+            http,
+            StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{}/mcp", state.port.unwrap()))
+                .auth_header(state.token.unwrap()),
+        );
+        let client = ClientInfo::default().serve(transport).await.expect("握手失败");
+        let call = |name: &'static str, args: Value| CallToolRequestParam { name: name.into(), arguments: args.as_object().cloned() };
+        let run = |name: &'static str, args: Value| {
+            let client = &client;
+            async move {
+                let result = client.call_tool(call(name, args)).await.expect("调用失败");
+                let text = result.content.iter().filter_map(|c| c.as_text().map(|t| t.text.clone())).collect::<String>();
+                (result.is_error == Some(true), text, result.structured_content.unwrap_or_default())
+            }
+        };
+
+        let (_, _, catalog) = run("pontex_list_models", json!({})).await;
+        println!("可用模型：{catalog}");
+        let has = |kind: &str| catalog[kind].as_array().is_some_and(|l| !l.is_empty());
+        let mut summary = serde_json::Map::new();
+        summary.insert("models".into(), catalog.clone());
+        let mut failed = Vec::new();
+        let mut record = |name: &str, outcome: (bool, String, Value)| {
+            let (error, text, data) = outcome;
+            println!("[{name}] {}{text}", if error { "失败：" } else { "" });
+            if error {
+                failed.push(format!("{name}: {text}"));
+            }
+            summary.insert(name.into(), json!({ "error": error, "text": text, "data": data }));
+            data
+        };
+        let dir = out.display().to_string();
+
+        if has("image") {
+            let args = json!({ "prompt": "a red balloon on a blue sky, flat illustration", "size": "1024x1024", "quality": "low", "output_dir": dir });
+            let data = record("image", run("pontex_generate_image", args).await);
+            if let Some(file) = data["files"][0].as_str() {
+                let bytes = fs::read(file).unwrap();
+                assert!(bytes.starts_with(b"\x89PNG") || bytes.starts_with(&[0xFF, 0xD8]) || bytes.starts_with(b"RIFF"), "不是图片");
+            }
+        }
+        let mut speech_file = None;
+        if has("speech") {
+            let data = record("speech", run("pontex_generate_speech", json!({ "text": "你好，欢迎使用 PonteX。", "output_dir": dir })).await);
+            speech_file = data["files"][0].as_str().map(str::to_string);
+        }
+        if has("transcription") {
+            if let Some(file) = &speech_file {
+                let data = record("transcribe", run("pontex_transcribe_audio", json!({ "file": file, "output_dir": dir })).await);
+                println!("转写结果：{}", data["text"]);
+            }
+        }
+        if has("music") {
+            record("music", run("pontex_generate_music", json!({ "prompt": "a short calm piano melody", "instrumental": true, "output_dir": dir })).await);
+        }
+        if has("video") {
+            // 先试最便宜的规格；模型不支持时网关在扣费前拒绝，再用默认规格。
+            let mut outcome = run("pontex_generate_video", json!({ "prompt": "a red balloon slowly rising, flat illustration", "duration": 4, "resolution": "480p", "output_dir": dir })).await;
+            if outcome.0 {
+                println!("最便宜的规格不被接受（{}），改用默认规格", outcome.1);
+                outcome = run("pontex_generate_video", json!({ "prompt": "a red balloon slowly rising, flat illustration", "output_dir": dir })).await;
+            }
+            let mut data = record("video", outcome);
+            let started = std::time::Instant::now();
+            while data["status"] == "running" && started.elapsed() < std::time::Duration::from_secs(20 * 60) {
+                let (_, _, found) = run("pontex_get_generation", json!({ "ids": [data["id"]], "wait_seconds": 45 })).await;
+                data = found["generations"][0].clone();
+            }
+            println!("视频最后：{data}");
+            summary.insert("video_final".into(), data.clone());
+            match data["status"].as_str() {
+                Some("done") => {
+                    let bytes = fs::read(data["files"][0].as_str().unwrap()).unwrap();
+                    assert_eq!(&bytes[4..8], b"ftyp", "不是 MP4");
+                }
+                other => failed.push(format!("video 最后状态 {other:?}：{}", data["error"])),
+            }
+        }
+        let _ = client.cancel().await;
+        summary.insert("failed".into(), json!(failed));
+        summary
+    });
+    fs::write(out.join("summary.json"), serde_json::to_vec_pretty(&summary).unwrap()).unwrap();
+    let failed = summary["failed"].as_array().unwrap();
+    assert!(failed.is_empty(), "有生成没成功：{failed:?}");
+    assert!(!raw.is_empty() && !fs::read_to_string(out.join("summary.json")).unwrap().contains(&raw), "Key 不能出现在产物里");
+}

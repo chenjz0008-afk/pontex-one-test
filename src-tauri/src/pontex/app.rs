@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -14,6 +14,7 @@ use super::core::{Choice, Core, Outcome, Snapshot};
 use super::installer::{self, path as install_path, Installer, Phase, Planned, Progress};
 use super::key::{self, KeyReport};
 use super::links::{self, Link};
+use super::media::{self, Media};
 use super::skills::{self, Installed, Preview, Ready};
 use super::store::{Prefs, Target, Verify};
 use super::upstream::{self, Engine};
@@ -35,6 +36,8 @@ pub struct Runtime {
     last_detect: Mutex<Option<Instant>>,
     last_update_check: Mutex<Option<Instant>>,
     jobs: Jobs,
+    /// 本机媒体 MCP；端口一个都占不到时没有。
+    media: OnceLock<Arc<Media>>,
 }
 
 /// 安装一次只做一个，其余排队。
@@ -121,11 +124,20 @@ async fn refresh(app: &AppHandle, core: &Arc<Core>) {
     let applied = {
         let _guard = core.op.lock().await;
         let worker = core.clone();
-        blocking(move || worker.apply_waiting()).await.unwrap_or_default()
+        let applied = blocking(move || worker.apply_waiting()).await.unwrap_or_default();
+        configure_media(app).await;
+        applied
     };
     publish(app);
     for outcome in applied.iter().filter(|o| o.error.is_none()) {
         verify_one(app, core, outcome.agent).await;
+    }
+}
+
+/// 媒体 MCP 配进 Agent：连着 Key 就配上，后装的也配上，用户关掉的不动。调用方先拿 `core.op` 锁。
+async fn configure_media(app: &AppHandle) {
+    if let Some(media) = app.state::<Runtime>().media.get().cloned() {
+        let _ = blocking(move || media.configure()).await;
     }
 }
 
@@ -240,7 +252,10 @@ async fn px_connect(
     let outcomes = {
         let _guard = core.op.lock().await;
         let (worker, checked) = (core.clone(), report.clone());
-        blocking(move || worker.connect(&secret, &checked, &choices)).await?
+        let outcomes = blocking(move || worker.connect(&secret, &checked, &choices)).await?;
+        // 一连上 Key，媒体 MCP 就配进所有装着的 Agent，不用再点。
+        configure_media(&app).await;
+        outcomes
     };
     publish(&app);
     let applied: Vec<AgentId> = outcomes
@@ -559,6 +574,10 @@ async fn px_mcp_save(
     if name.is_empty() {
         return Err("MCP_NAME_EMPTY".into());
     }
+    // 内置的媒体 MCP 由 One 维护地址和凭据，只能按 Agent 开关。
+    if id.as_deref() == Some(media::MCP_ID) {
+        return Err("MCP_BUILTIN".into());
+    }
     let core = runtime.core()?;
     let _guard = core.op.lock().await;
     let worker = core.clone();
@@ -567,6 +586,9 @@ async fn px_mcp_save(
 
 #[tauri::command]
 async fn px_mcp_delete(runtime: State<'_, Runtime>, id: String) -> Result<(), String> {
+    if id == media::MCP_ID {
+        return Err("MCP_BUILTIN".into());
+    }
     let core = runtime.core()?;
     let _guard = core.op.lock().await;
     let worker = core.clone();
@@ -923,6 +945,10 @@ fn run_core(app: &AppHandle, core: Arc<Core>) {
     });
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
+        // 本机媒体 MCP 先起来，第一次检测就能把它配进 Agent。
+        if let Some(media) = Media::start(core.clone()).await {
+            let _ = handle.state::<Runtime>().media.set(media);
+        }
         loop {
             refresh(&handle, &core).await;
             check_updates(&handle, &core, false).await;
@@ -947,6 +973,10 @@ fn start_core() -> Result<Arc<Core>, StartupError> {
 }
 
 pub fn run() {
+    // Agent 把 One 当作媒体 MCP 启动：只做转发，不起界面、不占单实例。
+    if std::env::args().any(|arg| arg == media::bridge::ARG) {
+        std::process::exit(media::bridge::run());
+    }
     let dir = upstream::device_dir();
     let _ = std::fs::create_dir_all(&dir);
     #[cfg(unix)]
@@ -960,6 +990,8 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             match links_in(&args) {
                 Some(link) => on_link(app, link),
+                // 媒体 MCP 在后台唤起 One 时它已经开着：什么都不做，不弹窗口。
+                None if args.iter().any(|arg| arg == autostart::HIDDEN) => {}
                 None => show_main(app),
             }
         }))
@@ -992,6 +1024,7 @@ pub fn run() {
                 last_detect: Mutex::default(),
                 last_update_check: Mutex::default(),
                 jobs: Jobs::default(),
+                media: OnceLock::new(),
             };
             let core = runtime.started().ok();
             app.manage(runtime);

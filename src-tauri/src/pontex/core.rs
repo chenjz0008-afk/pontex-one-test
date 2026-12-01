@@ -17,7 +17,7 @@ use super::live::{self, Route};
 use super::models;
 use super::overrides::{self, Override};
 use super::status::{self, Status};
-use super::store::{AgentState, Prefs, Store, Target, Verify};
+use super::store::{AgentState, MediaState, Prefs, Store, Target, Verify};
 use super::templates;
 use super::upstream::{self, Engine};
 
@@ -165,6 +165,19 @@ impl Core {
 
     pub fn prefs(&self) -> Prefs {
         self.locked().prefs.clone()
+    }
+
+    /// 连着 Key（至少有一个 Agent 接入过、没有全部断开）。
+    pub fn connected(&self) -> bool {
+        self.locked().key_hint.is_some()
+    }
+
+    pub fn media_state(&self) -> MediaState {
+        self.locked().media.clone()
+    }
+
+    pub fn edit_media(&self, change: impl FnOnce(&mut MediaState)) -> Result<(), String> {
+        self.edit(|store| change(&mut store.media))
     }
 
     pub fn set_prefs(&self, prefs: Prefs) -> Result<(), String> {
@@ -600,11 +613,16 @@ impl Core {
         // 一个个还原到最后一个，和全部断开是一回事。
         let last = !AgentId::ALL.into_iter().any(|id| self.engine.row_exists(id, PROVIDER_ID));
         if last && outcomes.iter().all(|o| o.error.is_none()) {
+            // 没有 Key 就生成不了：媒体 MCP 从所有 Agent 里撤掉，重新连接时再按新装的一样配上。
+            if let Err(error) = self.engine.mcp_delete(super::media::MCP_ID) {
+                log::warn!("[PONTEX] 撤掉媒体 MCP 失败: {error}");
+            }
             let _ = self.edit(|store| {
                 store.key_hint = None;
                 store.connected_at = None;
                 store.models.clear();
                 store.gemini = None;
+                store.media.enabled_once.clear();
             });
             forget_backups();
         }

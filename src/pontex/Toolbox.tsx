@@ -187,6 +187,7 @@ export function Toolbox({ snapshot, t, tab, onTab }: { snapshot: Snapshot; t: T;
                 {data.mcps.map((mcp) => {
                   const state = health[mcp.id] ?? "checking";
                   const tone = state === "ok" ? "ok" : state === "login" ? "warn" : state === "failed" ? "bad" : "pulse";
+                  const builtin = mcp.id === BUILTIN_MCP;
                   return (
                     <li key={mcp.id}>
                       <div className="agent-row">
@@ -195,7 +196,7 @@ export function Toolbox({ snapshot, t, tab, onTab }: { snapshot: Snapshot; t: T;
                           <span className="agent-text">
                             <strong>
                               <span className={`dot ${tone}`} title={t.health[state]} aria-hidden />
-                              {mcp.name}
+                              {builtin ? t.mediaMcp : mcp.name}
                             </strong>
                             <small className="path">{target(mcp)}</small>
                           </span>
@@ -212,10 +213,14 @@ export function Toolbox({ snapshot, t, tab, onTab }: { snapshot: Snapshot; t: T;
                             <dt>{t.mcpStatus}</dt>
                             <dd>{t.health[state]}</dd>
                           </dl>
-                          <div className="row">
-                            <Button kind="plain" onClick={() => setEditing(mcp)}>{t.edit}</Button>
-                            <Button kind="danger" onClick={() => void remove(mcp)}>{t.remove}</Button>
-                          </div>
+                          {builtin ? (
+                            <p className="note">{t.mediaMcpNote}</p>
+                          ) : (
+                            <div className="row">
+                              <Button kind="plain" onClick={() => setEditing(mcp)}>{t.edit}</Button>
+                              <Button kind="danger" onClick={() => void remove(mcp)}>{t.remove}</Button>
+                            </div>
+                          )}
                         </div>
                       )}
                     </li>
@@ -251,6 +256,9 @@ export function Toolbox({ snapshot, t, tab, onTab }: { snapshot: Snapshot; t: T;
 }
 
 const isUrl = (mcp: ToolMcp) => typeof mcp.server.url === "string";
+
+/** One 内置的媒体 MCP（后端 `media::MCP_ID`）：地址和凭据由 One 维护，只能按 Agent 开关。 */
+const BUILTIN_MCP = "pontex";
 
 function target(mcp: ToolMcp): string {
   const server = mcp.server as { url?: string; command?: string; args?: unknown[] };
