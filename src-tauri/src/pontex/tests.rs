@@ -901,6 +901,12 @@ fn live_media_through_the_real_gateway() {
         let has = |kind: &str| catalog[kind].as_array().is_some_and(|l| !l.is_empty());
         let mut summary = serde_json::Map::new();
         summary.insert("models".into(), catalog.clone());
+        // 这把 Key 开不到的类型测不了：明说出来，通过不等于都测到了。
+        let skipped: Vec<&str> = ["image", "video", "speech", "transcription", "music"].into_iter().filter(|k| !has(k)).collect();
+        if !skipped.is_empty() {
+            println!("这把 Key 没有这些类型的模型，没有测到：{}", skipped.join("、"));
+        }
+        summary.insert("skipped".into(), json!(skipped));
         let mut failed = Vec::new();
         let mut record = |name: &str, outcome: (bool, String, Value)| {
             let (error, text, data) = outcome;
