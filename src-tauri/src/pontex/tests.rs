@@ -832,6 +832,16 @@ fn a_real_mcp_client_makes_an_image_and_a_video() {
     });
 }
 
+/// 真实测试用：直接问网关这个视频任务记在哪个计费档（不经过 One，看的是网关的账）。
+async fn live_video_usage(secret: &key::Secret, job: &str) -> Value {
+    let origin = super::consts::api_origin();
+    let http = super::upstream::http(&origin).unwrap();
+    match http.get(format!("{origin}/v1/videos/{job}")).bearer_auth(secret.expose()).send().await {
+        Ok(response) => response.json::<Value>().await.map(|view| view["usage"].clone()).unwrap_or_default(),
+        Err(_) => Value::Null,
+    }
+}
+
 /// 用真实网关把媒体 MCP 从头到尾跑一遍：只在 CI 里、用测试 Key 跑（`.github/workflows/pontex-media-live.yml`），本机不跑。
 ///
 ///   PONTEX_TEST_KEY=px-… PONTEX_LIVE_OUT=<目录> cargo test --lib pontex::tests::live_media -- --ignored --nocapture
@@ -916,9 +926,10 @@ fn live_media_through_the_real_gateway() {
                 id.to_lowercase().contains(w.as_str()).then(|| id.to_string())
             })
         });
+        let mut problems = Vec::new();
         if has("video") && (wanted.is_none() || video_model.is_some()) {
             // 有人说话，才看得出声音是不是视频模型自己出的。
-            let video = |cheap: bool| {
+            let video = |cheap: bool, audio: Option<bool>| {
                 let mut args = json!({ "prompt": "A woman in a sunny kitchen smiles at the camera and says: \"Good morning, this is PonteX.\" Soft birdsong outside.", "output_dir": dir });
                 if let Some(model) = &video_model {
                     args["model"] = json!(model);
@@ -927,39 +938,101 @@ fn live_media_through_the_real_gateway() {
                     args["duration"] = json!(4);
                     args["resolution"] = json!("480p");
                 }
+                if let Some(audio) = audio {
+                    args["audio"] = json!(audio);
+                }
                 args
             };
+            macro_rules! settle {
+                ($data:expr) => {{
+                    let mut data: Value = $data;
+                    let started = std::time::Instant::now();
+                    while data["status"] == "running" && started.elapsed() < std::time::Duration::from_secs(20 * 60) {
+                        let (_, _, found) = run("pontex_get_generation", json!({ "ids": [data["id"]], "wait_seconds": 45 })).await;
+                        data = found["generations"][0].clone();
+                    }
+                    data
+                }};
+            }
+            // 看成片和网关的账：有没有音轨、记在哪个计费档（档位键带 :audio 就是按带声音收的）。
+            let check = |data: &Value| -> Result<bool, String> {
+                if data["status"] != "done" {
+                    return Err(format!("最后状态 {}：{}", data["status"], data["error"]));
+                }
+                let bytes = fs::read(data["files"][0].as_str().unwrap()).unwrap();
+                assert_eq!(&bytes[4..8], b"ftyp", "不是 MP4");
+                Ok(bytes.windows(16).any(|w| &w[..4] == b"hdlr" && &w[12..] == b"soun"))
+            };
+
             // 先试最便宜的规格；模型不支持时网关在扣费前拒绝，再用默认规格。
-            let mut outcome = run("pontex_generate_video", video(true)).await;
+            let mut cheap = true;
+            let mut outcome = run("pontex_generate_video", video(true, None)).await;
             if outcome.0 {
                 println!("最便宜的规格不被接受（{}），改用默认规格", outcome.1);
-                outcome = run("pontex_generate_video", video(false)).await;
+                cheap = false;
+                outcome = run("pontex_generate_video", video(false, None)).await;
             }
-            let mut data = record("video", outcome);
-            let started = std::time::Instant::now();
-            while data["status"] == "running" && started.elapsed() < std::time::Duration::from_secs(20 * 60) {
-                let (_, _, found) = run("pontex_get_generation", json!({ "ids": [data["id"]], "wait_seconds": 45 })).await;
-                data = found["generations"][0].clone();
-            }
+            let data = settle!(record("video", outcome));
             println!("视频最后：{data}");
-            summary.insert("video_final".into(), data.clone());
-            match data["status"].as_str() {
-                Some("done") => {
-                    let bytes = fs::read(data["files"][0].as_str().unwrap()).unwrap();
-                    assert_eq!(&bytes[4..8], b"ftyp", "不是 MP4");
-                    // 默认带声音：要么真有音轨，要么结果里照实说了没有（模型不出声音）。
-                    let track = bytes.windows(16).any(|w| &w[..4] == b"hdlr" && &w[12..] == b"soun");
-                    println!("声音：请求 {}，成片{}音轨，说明 {}", data["audio"], if track { "有" } else { "没有" }, data["note"]);
-                    summary.insert("video_sound".into(), json!({ "requested": data["audio"], "track": track, "note": data["note"] }));
-                    assert!(track || data["note"].is_string(), "要了声音却没有音轨，也没有说明");
+            let sound = check(&data);
+            let usage = match data["job"].as_str() {
+                Some(job) => live_video_usage(&secret, job).await,
+                None => Value::Null,
+            };
+            println!("声音：请求 {}，成片{}音轨，说明 {}，计费 {usage}", data["audio"], if sound == Ok(true) { "有" } else { "没有" }, data["note"]);
+            let sound_check = json!({ "requested": data["audio"], "track": sound.as_ref().ok(), "note": data["note"], "usage": usage });
+            match sound {
+                // 默认带声音：要么真有音轨，要么结果里照实说了没有（模型不出声音）。
+                Ok(track) => {
+                    if !track && !data["note"].is_string() {
+                        problems.push("要了声音却没有音轨，也没有说明".to_string());
+                    }
+                    if track && data["audio"]["on"] == true && !usage["tier"].as_str().is_some_and(|t| t.contains("audio")) {
+                        problems.push(format!("成片带声音，计费档却不是带声音的：{usage}"));
+                    }
                 }
-                other => failed.push(format!("video 最后状态 {other:?}：{}", data["error"])),
+                Err(error) => problems.push(format!("video {error}")),
             }
+
+            // 用户说不要声音：同一个模型、同一个规格，成片应当没有音轨，按无声档收。
+            let silent = run("pontex_generate_video", video(cheap, Some(false))).await;
+            println!("[video_silent] {}{}", if silent.0 { "失败：" } else { "" }, silent.1);
+            let silent_check = if silent.0 {
+                problems.push(format!("video_silent: {}", silent.1));
+                json!({ "error": silent.1 })
+            } else {
+                let data = settle!(silent.2);
+                println!("无声视频最后：{data}");
+                let usage = match data["job"].as_str() {
+                    Some(job) => live_video_usage(&secret, job).await,
+                    None => Value::Null,
+                };
+                match check(&data) {
+                    Ok(track) => {
+                        println!("无声：请求 {}，成片{}音轨，计费 {usage}", data["audio"], if track { "有" } else { "没有" });
+                        if data["audio"] != json!({ "on": false, "chosen": true }) {
+                            problems.push(format!("要了无声，记录却是 {}", data["audio"]));
+                        }
+                        if track {
+                            problems.push("要了无声，成片却有音轨".to_string());
+                        }
+                        if usage["tier"].as_str().is_some_and(|t| t.contains("audio")) {
+                            problems.push(format!("要了无声，却按带声音的档收费：{usage}"));
+                        }
+                    }
+                    Err(error) => problems.push(format!("video_silent {error}")),
+                }
+                json!({ "requested": data["audio"], "files": data["files"], "usage": usage })
+            };
+            summary.insert("video_final".into(), data);
+            summary.insert("video_sound".into(), sound_check);
+            summary.insert("video_silent".into(), silent_check);
         }
         // record 借着 failed 和 summary，挑模型的结果放到最后记。
         if let (Some(w), None) = (&wanted, &video_model) {
             failed.push(format!("没有名字里含「{w}」的视频模型"));
         }
+        failed.extend(problems);
         summary.insert("video_model".into(), json!(video_model));
         let _ = client.cancel().await;
         summary.insert("failed".into(), json!(failed));
