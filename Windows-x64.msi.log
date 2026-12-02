@@ -1,0 +1,1052 @@
+commit b91705e736a51e0de1decd6527c8d734394ec3d6
+job success
+Lockfile is up to date, resolution step is skipped
+Progress: resolved 1, reused 0, downloaded 0, added 0
+Packages: +495
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Progress: resolved 495, reused 365, downloaded 0, added 0
+Progress: resolved 495, reused 494, downloaded 0, added 175
+Progress: resolved 495, reused 494, downloaded 0, added 310
+Progress: resolved 495, reused 494, downloaded 0, added 495, done
+
+dependencies:
++ @codemirror/lang-javascript 6.2.4
++ @codemirror/lang-json 6.0.2
++ @codemirror/lang-markdown 6.5.0
++ @codemirror/lint 6.8.5
++ @codemirror/state 6.5.2
++ @codemirror/theme-one-dark 6.1.3
++ @codemirror/view 6.38.2
++ @dnd-kit/core 6.3.1
++ @dnd-kit/sortable 10.0.0
++ @dnd-kit/utilities 3.2.2
++ @hookform/resolvers 5.2.2
++ @radix-ui/react-collapsible 1.1.12
++ @radix-ui/react-dialog 1.1.15
++ @radix-ui/react-dropdown-menu 2.1.16
++ @radix-ui/react-label 2.1.7
++ @radix-ui/react-popover 1.1.15
++ @radix-ui/react-select 2.2.6
++ @radix-ui/react-slot 1.2.4
++ @radix-ui/react-switch 1.2.6
++ @radix-ui/react-tooltip 1.2.8
++ @tanstack/react-query 5.90.3
++ @tanstack/react-virtual 3.13.23
++ @tauri-apps/api 2.10.1
++ @tauri-apps/plugin-dialog 2.6.0
++ @tauri-apps/plugin-log 2.8.0
++ @tauri-apps/plugin-process 2.3.0
++ @tauri-apps/plugin-updater 2.10.1
++ class-variance-authority 0.7.1
++ clsx 2.1.1
++ cmdk 1.1.1
++ codemirror 6.0.2
++ framer-motion 12.23.25
++ i18next 25.5.2
++ lucide-react 0.542.0
++ react 18.3.1
++ react-dom 18.3.1
++ react-hook-form 7.65.0
++ react-i18next 16.0.0
++ recharts 3.5.1
++ smol-toml 1.9.1
++ sonner 2.0.7
++ tailwind-merge 3.3.1
++ yaml 2.8.1
++ zod 4.1.12
+
+devDependencies:
++ @tauri-apps/cli 2.12.4
++ @testing-library/jest-dom 6.9.1
++ @testing-library/react 16.3.0
++ @testing-library/user-event 14.6.1
++ @types/node 20.19.9
++ @types/react 18.3.23
++ @types/react-dom 18.3.7
++ @vitejs/plugin-react 4.7.0
++ autoprefixer 10.4.22
++ code-inspector-plugin 1.3.3
++ cross-fetch 4.1.0
++ jsdom 25.0.1
++ knip 6.46.1
++ msw 2.11.6
++ postcss 8.5.6
++ prettier 3.6.2
++ tailwindcss 3.4.18
++ tailwindcss-animate 1.0.7
++ typescript 5.9.2
++ vite 7.3.0
++ vitest 2.1.9
+
+Done in 4.9s using pnpm v10.12.3
+        Info Looking up installed tauri packages to check mismatched versions...
+     Running beforeBuildCommand `pnpm exec vite build --config vite.pontex.config.ts`
+[36mvite v7.3.0 [32mbuilding client environment for production...[36m[39m
+transforming...
+[32m✓[39m 53 modules transformed.
+rendering chunks...
+computing gzip size...
+[2m../../dist/pontex/[22m[32mindex.html                           [39m[1m[2m  0.41 kB[22m[1m[22m[2m │ gzip:  0.30 kB[22m
+[2m../../dist/pontex/[22m[32massets/workbuddy-icon-BGz-dhcr.svg   [39m[1m[2m  4.81 kB[22m[1m[22m[2m │ gzip:  2.03 kB[22m
+[2m../../dist/pontex/[22m[32massets/playwright-logo-QyF7pkPg.svg  [39m[1m[2m  5.04 kB[22m[1m[22m[2m │ gzip:  2.04 kB[22m
+[2m../../dist/pontex/[22m[35massets/index-CDH5XPz5.css            [39m[1m[2m 25.01 kB[22m[1m[22m[2m │ gzip:  6.09 kB[22m
+[2m../../dist/pontex/[22m[36massets/index-YiJ3wZS-.js             [39m[1m[2m273.84 kB[22m[1m[22m[2m │ gzip: 91.26 kB[22m
+[32m✓ built in 1.34s[39m
+[1m[92m    Updating[0m crates.io index
+[1m[92m Downloading[0m crates ...
+[1m[92m  Downloaded[0m cargo-platform v0.1.9
+[1m[92m  Downloaded[0m generic-array v0.14.7
+[1m[92m  Downloaded[0m nodrop v0.1.14
+[1m[92m  Downloaded[0m quick-error v2.0.1
+[1m[92m  Downloaded[0m ptr_meta_derive v0.1.4
+[1m[92m  Downloaded[0m serde_repr v0.1.20
+[1m[92m  Downloaded[0m sys-locale v0.3.2
+[1m[92m  Downloaded[0m utf8-width v0.1.8
+[1m[92m  Downloaded[0m want v0.3.1
+[1m[92m  Downloaded[0m winreg v0.10.1
+[1m[92m  Downloaded[0m windows-result v0.3.4
+[1m[92m  Downloaded[0m zstd-safe v7.2.4
+[1m[92m  Downloaded[0m zmij v1.0.21
+[1m[92m  Downloaded[0m zune-core v0.5.1
+[1m[92m  Downloaded[0m zstd v0.13.3
+[1m[92m  Downloaded[0m zerotrie v0.2.3
+[1m[92m  Downloaded[0m zune-jpeg v0.5.15
+[1m[92m  Downloaded[0m zopfli v0.8.3
+[1m[92m  Downloaded[0m winnow v0.5.40
+[1m[92m  Downloaded[0m tauri v2.10.3
+[1m[92m  Downloaded[0m zip v4.6.1
+[1m[92m  Downloaded[0m zip v2.4.2
+[1m[92m  Downloaded[0m zerovec v0.11.5
+[1m[92m  Downloaded[0m wry v0.54.3
+[1m[92m  Downloaded[0m winnow v0.7.15
+[1m[92m  Downloaded[0m zerocopy v0.8.42
+[1m[92m  Downloaded[0m vcpkg v0.2.15
+[1m[92m  Downloaded[0m tracing v0.1.44
+[1m[92m  Downloaded[0m webpki-roots v1.0.6
+[1m[92m  Downloaded[0m pxfm v0.1.28
+[1m[92m  Downloaded[0m tao v0.34.6
+[1m[92m  Downloaded[0m regex-automata v0.4.14
+[1m[92m  Downloaded[0m libc v0.2.183
+[1m[92m  Downloaded[0m lzma-sys v0.1.20
+[1m[92m  Downloaded[0m time v0.3.47
+[1m[92m  Downloaded[0m syn v1.0.109
+[1m[92m  Downloaded[0m rustls v0.23.37
+[1m[92m  Downloaded[0m rustix v0.38.44
+[1m[92m  Downloaded[0m zerocopy-derive v0.8.42
+[1m[92m  Downloaded[0m regex-syntax v0.8.10
+[1m[92m  Downloaded[0m syn v2.0.117
+[1m[92m  Downloaded[0m serde_with v3.17.0
+[1m[92m  Downloaded[0m brotli v8.0.2
+[1m[92m  Downloaded[0m zeroize_derive v1.4.3
+[1m[92m  Downloaded[0m zeroize v1.8.2
+[1m[92m  Downloaded[0m rquickjs-sys v0.8.1
+[1m[92m  Downloaded[0m yoke v0.8.1
+[1m[92m  Downloaded[0m brotli v7.0.0
+[1m[92m  Downloaded[0m xz2 v0.1.7
+[1m[92m  Downloaded[0m writeable v0.6.2
+[1m[92m  Downloaded[0m windows_x86_64_msvc v0.53.1
+[1m[92m  Downloaded[0m windows-targets v0.53.5
+[1m[92m  Downloaded[0m windows_x86_64_msvc v0.48.5
+[1m[92m  Downloaded[0m encoding_rs v0.8.35
+[1m[92m  Downloaded[0m tokio v1.50.0
+[1m[92m  Downloaded[0m windows_x86_64_msvc v0.52.6
+[1m[92m  Downloaded[0m zstd-sys v2.0.16+zstd.1.5.7
+[1m[92m  Downloaded[0m tokio-util v0.7.18
+[1m[92m  Downloaded[0m yoke-derive v0.8.1
+[1m[92m  Downloaded[0m wyz v0.5.1
+[1m[92m  Downloaded[0m winreg v0.55.0
+[1m[92m  Downloaded[0m value-bag v1.12.0
+[1m[92m  Downloaded[0m bzip2-sys v0.1.13+1.0.8
+[1m[92m  Downloaded[0m zerovec-derive v0.11.2
+[1m[92m  Downloaded[0m zerofrom-derive v0.1.6
+[1m[92m  Downloaded[0m zerofrom v0.1.6
+[1m[92m  Downloaded[0m winreg v0.52.0
+[1m[92m  Downloaded[0m windows-threading v0.1.0
+[1m[92m  Downloaded[0m windows-interface v0.59.3
+[1m[92m  Downloaded[0m windows-core v0.61.2
+[1m[92m  Downloaded[0m winapi v0.3.9
+[1m[92m  Downloaded[0m weezl v0.1.12
+[1m[92m  Downloaded[0m uuid v1.22.0
+[1m[92m  Downloaded[0m webview2-com-macros v0.8.1
+[1m[92m  Downloaded[0m walkdir v2.5.0
+[1m[92m  Downloaded[0m version_check v0.9.5
+[1m[92m  Downloaded[0m ring v0.17.14
+[1m[92m  Downloaded[0m unicode-segmentation v1.12.0
+[1m[92m  Downloaded[0m tower-http v0.6.8
+[1m[92m  Downloaded[0m tower v0.5.3
+[1m[92m  Downloaded[0m tower v0.4.13
+[1m[92m  Downloaded[0m toml_edit v0.25.4+spec-1.1.0
+[1m[92m  Downloaded[0m toml_edit v0.19.15
+[1m[92m  Downloaded[0m tauri-plugin-updater v2.10.0
+[1m[92m  Downloaded[0m tauri-plugin-store v2.4.2
+[1m[92m  Downloaded[0m tauri-plugin-fs v2.4.5
+[1m[92m  Downloaded[0m window-vibrancy v0.6.0
+[1m[92m  Downloaded[0m tauri-plugin-deep-link v2.4.7
+[1m[92m  Downloaded[0m windows-version v0.1.7
+[1m[92m  Downloaded[0m windows-targets v0.52.6
+[1m[92m  Downloaded[0m windows-targets v0.48.5
+[1m[92m  Downloaded[0m windows-strings v0.5.1
+[1m[92m  Downloaded[0m windows-strings v0.4.2
+[1m[92m  Downloaded[0m windows-result v0.4.1
+[1m[92m  Downloaded[0m windows-registry v0.6.1
+[1m[92m  Downloaded[0m windows-registry v0.5.3
+[1m[92m  Downloaded[0m windows-numerics v0.2.0
+[1m[92m  Downloaded[0m windows-link v0.2.1
+[1m[92m  Downloaded[0m windows-link v0.1.3
+[1m[92m  Downloaded[0m windows-implement v0.60.2
+[1m[92m  Downloaded[0m windows-future v0.2.1
+[1m[92m  Downloaded[0m windows-collections v0.2.0
+[1m[92m  Downloaded[0m winapi-util v0.1.11
+[1m[92m  Downloaded[0m which v4.4.2
+[1m[92m  Downloaded[0m webview2-com v0.38.2
+[1m[92m  Downloaded[0m webpki-roots v0.26.11
+[1m[92m  Downloaded[0m vswhom-sys v0.1.3
+[1m[92m  Downloaded[0m utf8_iter v1.0.4
+[1m[92m  Downloaded[0m url v2.5.8
+[1m[92m  Downloaded[0m unsafe-libyaml v0.2.11
+[1m[92m  Downloaded[0m unicode-ident v1.0.24
+[1m[92m  Downloaded[0m unic-ucd-version v0.9.0
+[1m[92m  Downloaded[0m typenum v1.19.0
+[1m[92m  Downloaded[0m tray-icon v0.21.3
+[1m[92m  Downloaded[0m tracing-core v0.1.36
+[1m[92m  Downloaded[0m toml_parser v1.0.9+spec-1.1.0
+[1m[92m  Downloaded[0m toml_edit v0.22.27
+[1m[92m  Downloaded[0m toml v0.9.12+spec-1.1.0
+[1m[92m  Downloaded[0m toml v0.8.23
+[1m[92m  Downloaded[0m tokio-stream v0.1.19
+[1m[92m  Downloaded[0m tokio-rustls v0.26.4
+[1m[92m  Downloaded[0m tinyvec v1.10.0
+[1m[92m  Downloaded[0m tiff v0.11.3
+[1m[92m  Downloaded[0m tauri-utils v2.8.3
+[1m[92m  Downloaded[0m tauri-runtime-wry v2.10.1
+[1m[92m  Downloaded[0m tauri-plugin-single-instance v2.4.0
+[1m[92m  Downloaded[0m tauri-plugin-process v2.3.1
+[1m[92m  Downloaded[0m tauri-plugin-dialog v2.6.0
+[1m[92m  Downloaded[0m softbuffer v0.4.8
+[1m[92m  Downloaded[0m socket2 v0.6.3
+[1m[92m  Downloaded[0m smallvec v1.15.1
+[1m[92m  Downloaded[0m serde_yaml v0.9.34+deprecated
+[1m[92m  Downloaded[0m serde_json v1.0.149
+[1m[92m  Downloaded[0m windows-sys v0.59.0
+[1m[92m  Downloaded[0m rmcp v0.8.5
+[1m[92m  Downloaded[0m vswhom v0.1.0
+[1m[92m  Downloaded[0m utf-8 v0.7.6
+[1m[92m  Downloaded[0m urlpattern v0.3.0
+[1m[92m  Downloaded[0m untrusted v0.9.0
+[1m[92m  Downloaded[0m windows-sys v0.60.2
+[1m[92m  Downloaded[0m unicode-general-category v1.1.0
+[1m[92m  Downloaded[0m windows-sys v0.61.2
+[1m[92m  Downloaded[0m unic-ucd-ident v0.9.0
+[1m[92m  Downloaded[0m unic-char-property v0.9.0
+[1m[92m  Downloaded[0m ucd-trie v0.1.7
+[1m[92m  Downloaded[0m tracing-attributes v0.1.31
+[1m[92m  Downloaded[0m tower-service v0.3.3
+[1m[92m  Downloaded[0m toml_writer v1.0.6+spec-1.1.0
+[1m[92m  Downloaded[0m toml_write v0.1.2
+[1m[92m  Downloaded[0m toml_datetime v1.0.0+spec-1.1.0
+[1m[92m  Downloaded[0m toml_datetime v0.7.5+spec-1.1.0
+[1m[92m  Downloaded[0m toml_datetime v0.6.11
+[1m[92m  Downloaded[0m windows-sys v0.48.0
+[1m[92m  Downloaded[0m tokio-native-tls v0.3.1
+[1m[92m  Downloaded[0m tokio-macros v2.6.1
+[1m[92m  Downloaded[0m tinystr v0.8.2
+[1m[92m  Downloaded[0m time-core v0.1.8
+[1m[92m  Downloaded[0m thiserror-impl v2.0.18
+[1m[92m  Downloaded[0m thiserror v2.0.18
+[1m[92m  Downloaded[0m thiserror v1.0.69
+[1m[92m  Downloaded[0m tempfile v3.27.0
+[1m[92m  Downloaded[0m tauri-winres v0.3.5
+[1m[92m  Downloaded[0m tauri-runtime v2.10.1
+[1m[92m  Downloaded[0m tauri-plugin-window-state v2.4.1
+[1m[92m  Downloaded[0m tauri-plugin-opener v2.5.3
+[1m[92m  Downloaded[0m tauri-plugin-log v2.8.0
+[1m[92m  Downloaded[0m tauri-plugin v2.5.4
+[1m[92m  Downloaded[0m tauri-build v2.5.6
+[1m[92m  Downloaded[0m tap v1.0.1
+[1m[92m  Downloaded[0m synstructure v0.13.2
+[1m[92m  Downloaded[0m subtle v2.6.1
+[1m[92m  Downloaded[0m string_cache v0.8.9
+[1m[92m  Downloaded[0m stable_deref_trait v1.2.1
+[1m[92m  Downloaded[0m sse-stream v0.2.6
+[1m[92m  Downloaded[0m slab v0.4.12
+[1m[92m  Downloaded[0m siphasher v1.0.2
+[1m[92m  Downloaded[0m siphasher v0.3.11
+[1m[92m  Downloaded[0m simd-adler32 v0.3.8
+[1m[92m  Downloaded[0m shlex v1.3.0
+[1m[92m  Downloaded[0m sha2 v0.10.9
+[1m[92m  Downloaded[0m sha1 v0.10.6
+[1m[92m  Downloaded[0m servo_arc v0.2.0
+[1m[92m  Downloaded[0m serialize-to-javascript-impl v0.1.2
+[1m[92m  Downloaded[0m serialize-to-javascript v0.1.2
+[1m[92m  Downloaded[0m serde_urlencoded v0.7.1
+[1m[92m  Downloaded[0m serde_spanned v1.0.4
+[1m[92m  Downloaded[0m serde_spanned v0.6.9
+[1m[92m  Downloaded[0m serde v1.0.228
+[1m[92m  Downloaded[0m rustls-webpki v0.103.9
+[1m[92m  Downloaded[0m rust_decimal v1.40.0
+[1m[92m  Downloaded[0m rusqlite v0.31.0
+[1m[92m  Downloaded[0m rkyv v0.7.46
+[1m[92m  Downloaded[0m reqwest v0.13.2
+[1m[92m  Downloaded[0m reqwest v0.12.28
+[1m[92m  Downloaded[0m regex v1.12.3
+[1m[92m  Downloaded[0m image v0.25.10
+[1m[92m  Downloaded[0m unic-common v0.9.0
+[1m[92m  Downloaded[0m unic-char-range v0.9.0
+[1m[92m  Downloaded[0m typeid v1.0.3
+[1m[92m  Downloaded[0m try-lock v0.2.5
+[1m[92m  Downloaded[0m tower-layer v0.3.3
+[1m[92m  Downloaded[0m tinyvec_macros v0.1.1
+[1m[92m  Downloaded[0m time-macros v0.2.27
+[1m[92m  Downloaded[0m thiserror-impl v1.0.69
+[1m[92m  Downloaded[0m tendril v0.4.3
+[1m[92m  Downloaded[0m tauri-macros v2.5.5
+[1m[92m  Downloaded[0m tauri-codegen v2.5.5
+[1m[92m  Downloaded[0m sync_wrapper v1.0.2
+[1m[92m  Downloaded[0m string_cache_codegen v0.5.4
+[1m[92m  Downloaded[0m simdutf8 v0.1.5
+[1m[92m  Downloaded[0m serde_with_macros v3.17.0
+[1m[92m  Downloaded[0m serde_derive v1.0.228
+[1m[92m  Downloaded[0m serde_core v1.0.228
+[1m[92m  Downloaded[0m semver v1.0.27
+[1m[92m  Downloaded[0m schemars_derive v0.8.22
+[1m[92m  Downloaded[0m schemars v1.2.1
+[1m[92m  Downloaded[0m schemars v0.9.0
+[1m[92m  Downloaded[0m schemars v0.8.22
+[1m[92m  Downloaded[0m ryu v1.0.23
+[1m[92m  Downloaded[0m rustls-platform-verifier v0.6.2
+[1m[92m  Downloaded[0m rquickjs-core v0.8.1
+[1m[92m  Downloaded[0m rand v0.9.2
+[1m[92m  Downloaded[0m rand v0.8.5
+[1m[92m  Downloaded[0m rand v0.7.3
+[1m[92m  Downloaded[0m quinn-proto v0.11.14
+[1m[92m  Downloaded[0m process-wrap v8.2.2
+[1m[92m  Downloaded[0m png v0.18.1
+[1m[92m  Downloaded[0m moxcms v0.8.1
+[1m[92m  Downloaded[0m fern v0.7.1
+[1m[92m  Downloaded[0m strsim v0.11.1
+[1m[92m  Downloaded[0m serde_path_to_error v0.1.20
+[1m[92m  Downloaded[0m serde_derive_internals v0.29.1
+[1m[92m  Downloaded[0m serde-untagged v0.1.9
+[1m[92m  Downloaded[0m selectors v0.24.0
+[1m[92m  Downloaded[0m seahash v4.1.0
+[1m[92m  Downloaded[0m scopeguard v1.2.0
+[1m[92m  Downloaded[0m schemars_derive v1.2.1
+[1m[92m  Downloaded[0m schannel v0.1.29
+[1m[92m  Downloaded[0m same-file v1.0.6
+[1m[92m  Downloaded[0m rustversion v1.0.22
+[1m[92m  Downloaded[0m rustls-pki-types v1.14.0
+[1m[92m  Downloaded[0m rustls-native-certs v0.8.3
+[1m[92m  Downloaded[0m rustc-hash v2.1.1
+[1m[92m  Downloaded[0m rustc-hash v1.1.0
+[1m[92m  Downloaded[0m rquickjs-macro v0.8.1
+[1m[92m  Downloaded[0m rquickjs v0.8.1
+[1m[92m  Downloaded[0m rmcp-macros v0.8.5
+[1m[92m  Downloaded[0m rkyv_derive v0.7.46
+[1m[92m  Downloaded[0m rfd v0.16.0
+[1m[92m  Downloaded[0m relative-path v1.9.3
+[1m[92m  Downloaded[0m libsqlite3-sys v0.28.0
+[1m[92m  Downloaded[0m ref-cast-impl v1.0.25
+[1m[92m  Downloaded[0m ref-cast v1.0.25
+[1m[92m  Downloaded[0m raw-window-handle v0.6.2
+[1m[92m  Downloaded[0m rand_pcg v0.2.1
+[1m[92m  Downloaded[0m rand_core v0.9.5
+[1m[92m  Downloaded[0m rand_core v0.6.4
+[1m[92m  Downloaded[0m rand_core v0.5.1
+[1m[92m  Downloaded[0m rand_chacha v0.9.0
+[1m[92m  Downloaded[0m rand_chacha v0.3.1
+[1m[92m  Downloaded[0m rand_chacha v0.2.2
+[1m[92m  Downloaded[0m radium v0.7.0
+[1m[92m  Downloaded[0m quinn v0.11.9
+[1m[92m  Downloaded[0m proc-macro2 v1.0.106
+[1m[92m  Downloaded[0m png v0.17.16
+[1m[92m  Downloaded[0m pest v2.8.6
+[1m[92m  Downloaded[0m memchr v2.8.0
+[1m[92m  Downloaded[0m itertools v0.12.1
+[1m[92m  Downloaded[0m iri-string v0.7.10
+[1m[92m  Downloaded[0m idna v1.1.0
+[1m[92m  Downloaded[0m icu_properties_data v2.1.2
+[1m[92m  Downloaded[0m icu_collections v2.1.1
+[1m[92m  Downloaded[0m hyper v1.8.1
+[1m[92m  Downloaded[0m hashbrown v0.16.1
+[1m[92m  Downloaded[0m hashbrown v0.14.5
+[1m[92m  Downloaded[0m hashbrown v0.12.3
+[1m[92m  Downloaded[0m h2 v0.4.13
+[1m[92m  Downloaded[0m futures-util v0.3.32
+[1m[92m  Downloaded[0m rustc_version v0.4.1
+[1m[92m  Downloaded[0m rend v0.4.2
+[1m[92m  Downloaded[0m quote v1.0.45
+[1m[92m  Downloaded[0m quinn-udp v0.5.14
+[1m[92m  Downloaded[0m prost-derive v0.14.4
+[1m[92m  Downloaded[0m prost v0.14.4
+[1m[92m  Downloaded[0m prettyplease v0.2.37
+[1m[92m  Downloaded[0m ppv-lite86 v0.2.21
+[1m[92m  Downloaded[0m pkg-config v0.3.32
+[1m[92m  Downloaded[0m pin-project-lite v0.2.17
+[1m[92m  Downloaded[0m phf_shared v0.10.0
+[1m[92m  Downloaded[0m phf_shared v0.8.0
+[1m[92m  Downloaded[0m phf_macros v0.11.3
+[1m[92m  Downloaded[0m phf_generator v0.8.0
+[1m[92m  Downloaded[0m phf_codegen v0.11.3
+[1m[92m  Downloaded[0m phf v0.11.3
+[1m[92m  Downloaded[0m phf v0.8.0
+[1m[92m  Downloaded[0m pest_meta v2.8.6
+[1m[92m  Downloaded[0m pest_derive v2.8.6
+[1m[92m  Downloaded[0m paste v1.0.15
+[1m[92m  Downloaded[0m open v5.3.3
+[1m[92m  Downloaded[0m num-traits v0.2.19
+[1m[92m  Downloaded[0m nom v7.1.3
+[1m[92m  Downloaded[0m muda v0.17.1
+[1m[92m  Downloaded[0m mio v1.2.1
+[1m[92m  Downloaded[0m miniz_oxide v0.8.9
+[1m[92m  Downloaded[0m log v0.4.29
+[1m[92m  Downloaded[0m litemap v0.8.1
+[1m[92m  Downloaded[0m webview2-com-sys v0.38.2
+[1m[92m  Downloaded[0m json-five v0.3.1
+[1m[92m  Downloaded[0m indexmap v2.13.0
+[1m[92m  Downloaded[0m indexmap v1.9.3
+[1m[92m  Downloaded[0m icu_provider v2.1.1
+[1m[92m  Downloaded[0m icu_normalizer_data v2.1.1
+[1m[92m  Downloaded[0m icu_normalizer v2.1.1
+[1m[92m  Downloaded[0m ico v0.5.0
+[1m[92m  Downloaded[0m hyper-util v0.1.20
+[1m[92m  Downloaded[0m hyper-rustls v0.27.7
+[1m[92m  Downloaded[0m httparse v1.10.1
+[1m[92m  Downloaded[0m http v1.4.0
+[1m[92m  Downloaded[0m html5ever v0.29.1
+[1m[92m  Downloaded[0m hmac v0.12.1
+[1m[92m  Downloaded[0m half v2.7.1
+[1m[92m  Downloaded[0m getrandom v0.4.2
+[1m[92m  Downloaded[0m chrono v0.4.44
+[1m[92m  Downloaded[0m brotli-decompressor v5.0.0
+[1m[92m  Downloaded[0m brotli-decompressor v4.0.3
+[1m[92m  Downloaded[0m bitvec v1.0.1
+[1m[92m  Downloaded[0m bindgen v0.69.5
+[1m[92m  Downloaded[0m aws-lc-rs v1.15.3
+[1m[92m  Downloaded[0m ptr_meta v0.1.4
+[1m[92m  Downloaded[0m proc-macro-hack v0.5.20+deprecated
+[1m[92m  Downloaded[0m proc-macro-crate v3.5.0
+[1m[92m  Downloaded[0m proc-macro-crate v1.3.1
+[1m[92m  Downloaded[0m precomputed-hash v0.1.1
+[1m[92m  Downloaded[0m powerfmt v0.2.0
+[1m[92m  Downloaded[0m potential_utf v0.1.4
+[1m[92m  Downloaded[0m pin-utils v0.1.0
+[1m[92m  Downloaded[0m phf_shared v0.11.3
+[1m[92m  Downloaded[0m phf_macros v0.10.0
+[1m[92m  Downloaded[0m phf_generator v0.11.3
+[1m[92m  Downloaded[0m phf_generator v0.10.0
+[1m[92m  Downloaded[0m phf_codegen v0.8.0
+[1m[92m  Downloaded[0m phf v0.10.1
+[1m[92m  Downloaded[0m pest_generator v2.8.6
+[1m[92m  Downloaded[0m percent-encoding v2.3.2
+[1m[92m  Downloaded[0m parking_lot_core v0.9.12
+[1m[92m  Downloaded[0m parking_lot v0.12.5
+[1m[92m  Downloaded[0m option-ext v0.2.0
+[1m[92m  Downloaded[0m once_cell v1.21.3
+[1m[92m  Downloaded[0m num-conv v0.2.0
+[1m[92m  Downloaded[0m native-tls v0.2.18
+[1m[92m  Downloaded[0m minisign-verify v0.2.5
+[1m[92m  Downloaded[0m minimal-lexical v0.2.1
+[1m[92m  Downloaded[0m lru-slab v0.1.2
+[1m[92m  Downloaded[0m jsonptr v0.6.3
+[1m[92m  Downloaded[0m json5 v0.4.1
+[1m[92m  Downloaded[0m icu_properties v2.1.2
+[1m[92m  Downloaded[0m icu_locale_core v2.1.1
+[1m[92m  Downloaded[0m http-body-util v0.1.3
+[1m[92m  Downloaded[0m http-body v1.0.1
+[1m[92m  Downloaded[0m hex v0.4.3
+[1m[92m  Downloaded[0m hashlink v0.9.1
+[1m[92m  Downloaded[0m glob v0.3.3
+[1m[92m  Downloaded[0m getrandom v0.2.17
+[1m[92m  Downloaded[0m futures-executor v0.3.32
+[1m[92m  Downloaded[0m fs_extra v1.3.0
+[1m[92m  Downloaded[0m fnv v1.0.7
+[1m[92m  Downloaded[0m flate2 v1.1.9
+[1m[92m  Downloaded[0m errno v0.3.14
+[1m[92m  Downloaded[0m dirs v6.0.0
+[1m[92m  Downloaded[0m derive_more v0.99.20
+[1m[92m  Downloaded[0m darling_core v0.21.3
+[1m[92m  Downloaded[0m darling v0.21.3
+[1m[92m  Downloaded[0m cssparser v0.29.6
+[1m[92m  Downloaded[0m crossbeam-utils v0.8.21
+[1m[92m  Downloaded[0m crossbeam-channel v0.5.15
+[1m[92m  Downloaded[0m crc32fast v1.5.0
+[1m[92m  Downloaded[0m cookie v0.18.1
+[1m[92m  Downloaded[0m clang-sys v1.8.1
+[1m[92m  Downloaded[0m cfb v0.7.3
+[1m[92m  Downloaded[0m cc v1.2.56
+[1m[92m  Downloaded[0m byteorder v1.5.0
+[1m[92m  Downloaded[0m bytemuck v1.25.0
+[1m[92m  Downloaded[0m bumpalo v3.20.2
+[1m[92m  Downloaded[0m borsh-derive v1.6.0
+[1m[92m  Downloaded[0m borsh v1.6.0
+[1m[92m  Downloaded[0m base64 v0.22.1
+[1m[92m  Downloaded[0m pbkdf2 v0.12.2
+[1m[92m  Downloaded[0m new_debug_unreachable v1.0.6
+[1m[92m  Downloaded[0m mime v0.3.17
+[1m[92m  Downloaded[0m matches v0.1.10
+[1m[92m  Downloaded[0m match_token v0.1.0
+[1m[92m  Downloaded[0m mac v0.1.1
+[1m[92m  Downloaded[0m lazy_static v1.5.0
+[1m[92m  Downloaded[0m kuchikiki v0.8.8-speedreader
+[1m[92m  Downloaded[0m keyboard-types v0.7.0
+[1m[92m  Downloaded[0m jobserver v0.1.34
+[1m[92m  Downloaded[0m inout v0.1.4
+[1m[92m  Downloaded[0m infer v0.19.0
+[1m[92m  Downloaded[0m hyper-tls v0.6.0
+[1m[92m  Downloaded[0m httpdate v1.0.3
+[1m[92m  Downloaded[0m getrandom v0.3.4
+[1m[92m  Downloaded[0m getrandom v0.1.16
+[1m[92m  Downloaded[0m fxhash v0.2.1
+[1m[92m  Downloaded[0m futures-sink v0.3.32
+[1m[92m  Downloaded[0m futures-channel v0.3.32
+[1m[92m  Downloaded[0m futures v0.3.32
+[1m[92m  Downloaded[0m funty v2.0.0
+[1m[92m  Downloaded[0m find-msvc-tools v0.1.9
+[1m[92m  Downloaded[0m fdeflate v0.3.7
+[1m[92m  Downloaded[0m fallible-streaming-iterator v0.1.9
+[1m[92m  Downloaded[0m error-code v3.3.2
+[1m[92m  Downloaded[0m embed-resource v3.0.6
+[1m[92m  Downloaded[0m either v1.15.0
+[1m[92m  Downloaded[0m dyn-clone v1.0.20
+[1m[92m  Downloaded[0m dunce v1.0.5
+[1m[92m  Downloaded[0m dtoa-short v0.3.5
+[1m[92m  Downloaded[0m dtoa v1.0.11
+[1m[92m  Downloaded[0m displaydoc v0.2.5
+[1m[92m  Downloaded[0m dirs v5.0.1
+[1m[92m  Downloaded[0m deflate64 v0.1.11
+[1m[92m  Downloaded[0m darling_macro v0.21.3
+[1m[92m  Downloaded[0m ctor v0.2.9
+[1m[92m  Downloaded[0m cssparser-macros v0.6.1
+[1m[92m  Downloaded[0m crypto-common v0.1.7
+[1m[92m  Downloaded[0m crc-catalog v2.4.0
+[1m[92m  Downloaded[0m crc v3.4.0
+[1m[92m  Downloaded[0m convert_case v0.6.0
+[1m[92m  Downloaded[0m convert_case v0.4.0
+[1m[92m  Downloaded[0m cmake v0.1.57
+[1m[92m  Downloaded[0m clipboard-win v5.4.1
+[1m[92m  Downloaded[0m cipher v0.4.4
+[1m[92m  Downloaded[0m cfg_aliases v0.2.1
+[1m[92m  Downloaded[0m cfg-if v1.0.4
+[1m[92m  Downloaded[0m cargo_toml v0.22.3
+[1m[92m  Downloaded[0m camino v1.2.2
+[1m[92m  Downloaded[0m bytes v1.11.1
+[1m[92m  Downloaded[0m bytecheck_derive v0.6.12
+[1m[92m  Downloaded[0m byte-unit v5.2.0
+[1m[92m  Downloaded[0m bitflags v1.3.2
+[1m[92m  Downloaded[0m axum-core v0.4.5
+[1m[92m  Downloaded[0m auto-launch v0.5.0
+[1m[92m  Downloaded[0m async-stream-impl v0.3.6
+[1m[92m  Downloaded[0m arrayvec v0.7.6
+[1m[92m  Downloaded[0m arboard v3.6.1
+[1m[92m  Downloaded[0m anyhow v1.0.102
+[1m[92m  Downloaded[0m alloc-stdlib v0.2.2
+[1m[92m  Downloaded[0m alloc-no-stdlib v2.0.4
+[1m[92m  Downloaded[0m ahash v0.7.8
+[1m[92m  Downloaded[0m matchit v0.7.3
+[1m[92m  Downloaded[0m markup5ever v0.14.1
+[1m[92m  Downloaded[0m lzma-rs v0.3.0
+[1m[92m  Downloaded[0m lock_api v0.4.14
+[1m[92m  Downloaded[0m libloading v0.8.9
+[1m[92m  Downloaded[0m lazycell v1.3.0
+[1m[92m  Downloaded[0m json-patch v3.0.1
+[1m[92m  Downloaded[0m itoa v1.0.17
+[1m[92m  Downloaded[0m ipnet v2.12.0
+[1m[92m  Downloaded[0m idna_adapter v1.2.1
+[1m[92m  Downloaded[0m ident_case v1.0.1
+[1m[92m  Downloaded[0m http-range v0.1.5
+[1m[92m  Downloaded[0m home v0.5.12
+[1m[92m  Downloaded[0m heck v0.5.0
+[1m[92m  Downloaded[0m futures-io v0.3.32
+[1m[92m  Downloaded[0m fax_derive v0.2.0
+[1m[92m  Downloaded[0m fax v0.2.6
+[1m[92m  Downloaded[0m fastrand v2.3.0
+[1m[92m  Downloaded[0m erased-serde v0.4.10
+[1m[92m  Downloaded[0m equivalent v1.0.2
+[1m[92m  Downloaded[0m dpi v0.1.2
+[1m[92m  Downloaded[0m dirs-sys v0.4.1
+[1m[92m  Downloaded[0m digest v0.10.7
+[1m[92m  Downloaded[0m constant_time_eq v0.3.1
+[1m[92m  Downloaded[0m cexpr v0.6.0
+[1m[92m  Downloaded[0m cargo_metadata v0.19.2
+[1m[92m  Downloaded[0m byteorder-lite v0.1.0
+[1m[92m  Downloaded[0m block-padding v0.3.3
+[1m[92m  Downloaded[0m block-buffer v0.10.4
+[1m[92m  Downloaded[0m bitflags v2.11.0
+[1m[92m  Downloaded[0m axum v0.7.9
+[1m[92m  Downloaded[0m autocfg v1.5.0
+[1m[92m  Downloaded[0m atomic-waker v1.1.2
+[1m[92m  Downloaded[0m aho-corasick v1.1.4
+[1m[92m  Downloaded[0m ahash v0.8.12
+[1m[92m  Downloaded[0m aes v0.8.4
+[1m[92m  Downloaded[0m adler2 v2.0.1
+[1m[92m  Downloaded[0m futures-task v0.3.32
+[1m[92m  Downloaded[0m futures-macro v0.3.32
+[1m[92m  Downloaded[0m aws-lc-sys v0.36.0
+[1m[92m  Downloaded[0m futures-core v0.3.32
+[1m[92m  Downloaded[0m futf v0.1.5
+[1m[92m  Downloaded[0m form_urlencoded v1.2.2
+[1m[92m  Downloaded[0m fallible-iterator v0.3.0
+[1m[92m  Downloaded[0m dirs-sys v0.5.0
+[1m[92m  Downloaded[0m deranged v0.5.8
+[1m[92m  Downloaded[0m cpufeatures v0.2.17
+[1m[92m  Downloaded[0m bzip2 v0.5.2
+[1m[92m  Downloaded[0m bytecheck v0.6.12
+[1m[92m  Downloaded[0m async-trait v0.1.89
+[1m[92m  Downloaded[0m async-stream v0.3.6
+[1m[92m  Downloaded[0m windows v0.61.3
+[1m[92m   Compiling[0m proc-macro2 v1.0.106
+[1m[92m   Compiling[0m unicode-ident v1.0.24
+[1m[92m   Compiling[0m quote v1.0.45
+[1m[92m   Compiling[0m cfg-if v1.0.4
+[1m[92m   Compiling[0m getrandom v0.3.4
+[1m[92m   Compiling[0m find-msvc-tools v0.1.9
+[1m[92m   Compiling[0m zerocopy v0.8.42
+[1m[92m   Compiling[0m shlex v1.3.0
+[1m[92m   Compiling[0m serde_core v1.0.228
+[1m[92m   Compiling[0m jobserver v0.1.34
+[1m[92m   Compiling[0m cc v1.2.56
+[1m[92m   Compiling[0m syn v2.0.117
+[1m[92m   Compiling[0m getrandom v0.2.17
+[1m[92m   Compiling[0m icu_properties_data v2.1.2
+[1m[92m   Compiling[0m zmij v1.0.21
+[1m[92m   Compiling[0m icu_normalizer_data v2.1.1
+[1m[92m   Compiling[0m rand_core v0.6.4
+[1m[92m   Compiling[0m windows-link v0.2.1
+[1m[92m   Compiling[0m stable_deref_trait v1.2.1
+[1m[92m   Compiling[0m thiserror v2.0.18
+[1m[92m   Compiling[0m siphasher v1.0.2
+[1m[92m   Compiling[0m memchr v2.8.0
+[1m[92m   Compiling[0m phf_shared v0.11.3
+[1m[92m   Compiling[0m getrandom v0.4.2
+[1m[92m   Compiling[0m autocfg v1.5.0
+[1m[92m   Compiling[0m dunce v1.0.5
+[1m[92m   Compiling[0m serde v1.0.228
+[1m[92m   Compiling[0m smallvec v1.15.1
+[1m[92m   Compiling[0m fnv v1.0.7
+[1m[92m   Compiling[0m siphasher v0.3.11
+[1m[92m   Compiling[0m getrandom v0.1.16
+[1m[92m   Compiling[0m parking_lot_core v0.9.12
+[1m[92m   Compiling[0m strsim v0.11.1
+[1m[92m   Compiling[0m typeid v1.0.3
+[1m[92m   Compiling[0m synstructure v0.13.2
+[1m[92m   Compiling[0m ident_case v1.0.1
+[1m[92m   Compiling[0m itoa v1.0.17
+[1m[92m   Compiling[0m darling_core v0.21.3
+[1m[92m   Compiling[0m thiserror v1.0.69
+[1m[92m   Compiling[0m rand_core v0.5.1
+[1m[92m   Compiling[0m litemap v0.8.1
+[1m[92m   Compiling[0m ppv-lite86 v0.2.21
+[1m[92m   Compiling[0m erased-serde v0.4.10
+[1m[92m   Compiling[0m writeable v0.6.2
+[1m[92m   Compiling[0m rand_chacha v0.3.1
+[1m[92m   Compiling[0m syn v1.0.109
+[1m[92m   Compiling[0m rand v0.8.5
+[1m[92m   Compiling[0m anyhow v1.0.102
+[1m[92m   Compiling[0m serde_derive v1.0.228
+[1m[92m   Compiling[0m zerofrom-derive v0.1.6
+[1m[92m   Compiling[0m yoke-derive v0.8.1
+[1m[92m   Compiling[0m zerovec-derive v0.11.2
+[1m[92m   Compiling[0m displaydoc v0.2.5
+[1m[92m   Compiling[0m zerofrom v0.1.6
+[1m[92m   Compiling[0m thiserror-impl v2.0.18
+[1m[92m   Compiling[0m yoke v0.8.1
+[1m[92m   Compiling[0m phf_generator v0.11.3
+[1m[92m   Compiling[0m darling_macro v0.21.3
+[1m[92m   Compiling[0m zerovec v0.11.5
+[1m[92m   Compiling[0m darling v0.21.3
+[1m[92m   Compiling[0m phf_macros v0.11.3
+[1m[92m   Compiling[0m tinystr v0.8.2
+[1m[92m   Compiling[0m potential_utf v0.1.4
+[1m[92m   Compiling[0m icu_locale_core v2.1.1
+[1m[92m   Compiling[0m zerotrie v0.2.3
+[1m[92m   Compiling[0m thiserror-impl v1.0.69
+[1m[92m   Compiling[0m serde_json v1.0.149
+[1m[92m   Compiling[0m icu_provider v2.1.1
+[1m[92m   Compiling[0m icu_collections v2.1.1
+[1m[92m   Compiling[0m rand_chacha v0.2.2
+[1m[92m   Compiling[0m rand_pcg v0.2.1
+[1m[92m   Compiling[0m phf_shared v0.8.0
+[1m[92m   Compiling[0m version_check v0.9.5
+[1m[92m   Compiling[0m libc v0.2.183
+[1m[92m   Compiling[0m proc-macro-hack v0.5.20+deprecated
+[1m[92m   Compiling[0m rand v0.7.3
+[1m[92m   Compiling[0m phf_shared v0.10.0
+[1m[92m   Compiling[0m windows-sys v0.61.2
+[1m[92m   Compiling[0m new_debug_unreachable v1.0.6
+[1m[92m   Compiling[0m scopeguard v1.2.0
+[1m[92m   Compiling[0m byteorder v1.5.0
+[1m[92m   Compiling[0m lock_api v0.4.14
+[1m[92m   Compiling[0m phf_generator v0.8.0
+[1m[92m   Compiling[0m phf_generator v0.10.0
+[1m[92m   Compiling[0m icu_properties v2.1.2
+[1m[92m   Compiling[0m icu_normalizer v2.1.1
+[1m[92m   Compiling[0m serde_with_macros v3.17.0
+[1m[92m   Compiling[0m string_cache_codegen v0.5.4
+[1m[92m   Compiling[0m phf_codegen v0.11.3
+[1m[92m   Compiling[0m serde_derive_internals v0.29.1
+[1m[92m   Compiling[0m precomputed-hash v0.1.1
+[1m[92m   Compiling[0m mac v0.1.1
+[1m[92m   Compiling[0m winnow v0.7.15
+[1m[92m   Compiling[0m cssparser v0.29.6
+[1m[92m   Compiling[0m phf_macros v0.10.0
+[1m[92m   Compiling[0m toml_parser v1.0.9+spec-1.1.0
+[1m[92m   Compiling[0m futf v0.1.5
+[1m[92m   Compiling[0m markup5ever v0.14.1
+[1m[92m   Compiling[0m idna_adapter v1.2.1
+[1m[92m   Compiling[0m parking_lot v0.12.5
+[1m[92m   Compiling[0m phf_codegen v0.8.0
+[1m[92m   Compiling[0m serde_spanned v1.0.4
+[1m[92m   Compiling[0m toml_datetime v0.7.5+spec-1.1.0
+[1m[92m   Compiling[0m semver v1.0.27
+[1m[92m   Compiling[0m utf8_iter v1.0.4
+[1m[92m   Compiling[0m bitflags v1.3.2
+[1m[92m   Compiling[0m log v0.4.29
+[1m[92m   Compiling[0m toml_writer v1.0.6+spec-1.1.0
+[1m[92m   Compiling[0m percent-encoding v2.3.2
+[1m[92m   Compiling[0m dtoa v1.0.11
+[1m[92m   Compiling[0m utf-8 v0.7.6
+[1m[92m   Compiling[0m dtoa-short v0.3.5
+[1m[92m   Compiling[0m tendril v0.4.3
+[1m[92m   Compiling[0m form_urlencoded v1.2.2
+[1m[92m   Compiling[0m toml v0.9.12+spec-1.1.0
+[1m[92m   Compiling[0m idna v1.1.0
+[1m[92m   Compiling[0m selectors v0.24.0
+[1m[92m   Compiling[0m string_cache v0.8.9
+[1m[92m   Compiling[0m phf v0.10.1
+[1m[92m   Compiling[0m uuid v1.22.0
+[1m[92m   Compiling[0m phf v0.11.3
+[1m[92m   Compiling[0m cssparser-macros v0.6.1
+[1m[92m   Compiling[0m ctor v0.2.9
+[1m[92m   Compiling[0m indexmap v1.9.3
+[1m[92m   Compiling[0m aho-corasick v1.1.4
+[1m[92m   Compiling[0m convert_case v0.4.0
+[1m[92m   Compiling[0m alloc-no-stdlib v2.0.4
+[1m[92m   Compiling[0m regex-syntax v0.8.10
+[1m[92m   Compiling[0m nodrop v0.1.14
+[1m[92m   Compiling[0m camino v1.2.2
+[1m[92m   Compiling[0m matches v0.1.10
+[1m[92m   Compiling[0m unic-common v0.9.0
+[1m[92m   Compiling[0m unic-char-range v0.9.0
+[1m[92m   Compiling[0m once_cell v1.21.3
+[1m[92m   Compiling[0m unic-char-property v0.9.0
+[1m[92m   Compiling[0m unic-ucd-version v0.9.0
+[1m[92m   Compiling[0m derive_more v0.99.20
+[1m[92m   Compiling[0m servo_arc v0.2.0
+[1m[92m   Compiling[0m alloc-stdlib v0.2.2
+[1m[92m   Compiling[0m regex-automata v0.4.14
+[1m[92m   Compiling[0m url v2.5.8
+[1m[92m   Compiling[0m winapi-util v0.1.11
+[1m[92m   Compiling[0m fxhash v0.2.1
+[1m[92m   Compiling[0m phf v0.8.0
+[1m[92m   Compiling[0m match_token v0.1.0
+[1m[92m   Compiling[0m schemars v0.8.22
+[1m[92m   Compiling[0m hashbrown v0.12.3
+[1m[92m   Compiling[0m value-bag v1.12.0
+[1m[92m   Compiling[0m equivalent v1.0.2
+[1m[92m   Compiling[0m hashbrown v0.16.1
+[1m[92m   Compiling[0m indexmap v2.13.0
+[1m[92m   Compiling[0m regex v1.12.3
+[1m[92m   Compiling[0m html5ever v0.29.1
+[1m[92m   Compiling[0m same-file v1.0.6
+[1m[92m   Compiling[0m brotli-decompressor v5.0.0
+[1m[92m   Compiling[0m unic-ucd-ident v0.9.0
+[1m[92m   Compiling[0m cfb v0.7.3
+[1m[92m   Compiling[0m schemars_derive v0.8.22
+[1m[92m   Compiling[0m jsonptr v0.6.3
+[1m[92m   Compiling[0m cargo-platform v0.1.9
+[1m[92m   Compiling[0m pin-project-lite v0.2.17
+[1m[92m   Compiling[0m dyn-clone v1.0.20
+[1m[92m   Compiling[0m bytes v1.11.1
+[1m[92m   Compiling[0m cargo_metadata v0.19.2
+[1m[92m   Compiling[0m json-patch v3.0.1
+[1m[92m   Compiling[0m http v1.4.0
+[1m[92m   Compiling[0m infer v0.19.0
+[1m[92m   Compiling[0m brotli v8.0.2
+[1m[92m   Compiling[0m urlpattern v0.3.0
+[1m[92m   Compiling[0m kuchikiki v0.8.8-speedreader
+[1m[92m   Compiling[0m walkdir v2.5.0
+[1m[92m   Compiling[0m serde-untagged v0.1.9
+[1m[92m   Compiling[0m serde_with v3.17.0
+[1m[92m   Compiling[0m glob v0.3.3
+[1m[92m   Compiling[0m windows_x86_64_msvc v0.52.6
+[1m[92m   Compiling[0m typenum v1.19.0
+[1m[92m   Compiling[0m generic-array v0.14.7
+[1m[92m   Compiling[0m tauri-utils v2.8.3
+[1m[92m   Compiling[0m vswhom-sys v0.1.3
+[1m[92m   Compiling[0m windows-targets v0.52.6
+[1m[92m   Compiling[0m windows-sys v0.59.0
+[1m[92m   Compiling[0m tracing-core v0.1.36
+[1m[92m   Compiling[0m mio v1.2.1
+[1m[92m   Compiling[0m socket2 v0.6.3
+[1m[92m   Compiling[0m tokio-macros v2.6.1
+[1m[92m   Compiling[0m tracing-attributes v0.1.31
+[1m[92m   Compiling[0m tokio v1.50.0
+[1m[92m   Compiling[0m tracing v0.1.44
+[1m[92m   Compiling[0m winreg v0.55.0
+[1m[92m   Compiling[0m rustc_version v0.4.1
+[1m[92m   Compiling[0m option-ext v0.2.0
+[1m[92m   Compiling[0m crc32fast v1.5.0
+[1m[92m   Compiling[0m windows-link v0.1.3
+[1m[92m   Compiling[0m dirs-sys v0.5.0
+[1m[92m   Compiling[0m tauri-plugin v2.5.4
+[1m[92m   Compiling[0m vswhom v0.1.0
+[1m[92m   Compiling[0m embed-resource v3.0.6
+[1m[92m   Compiling[0m heck v0.5.0
+[1m[92m   Compiling[0m tauri-winres v0.3.5
+[1m[92m   Compiling[0m dirs v6.0.0
+[1m[92m   Compiling[0m cargo_toml v0.22.3
+[1m[92m   Compiling[0m tauri-build v2.5.6
+[1m[92m   Compiling[0m windows-strings v0.4.2
+[1m[92m   Compiling[0m windows-result v0.3.4
+[1m[92m   Compiling[0m bitflags v2.11.0
+[1m[92m   Compiling[0m futures-core v0.3.32
+[1m[92m   Compiling[0m windows-implement v0.60.2
+[1m[92m   Compiling[0m windows-interface v0.59.3
+[1m[92m   Compiling[0m windows-core v0.61.2
+[1m[92m   Compiling[0m num-traits v0.2.19
+[1m[92m   Compiling[0m windows-threading v0.1.0
+[1m[92m   Compiling[0m futures-sink v0.3.32
+[1m[92m   Compiling[0m windows-future v0.2.1
+[1m[92m   Compiling[0m windows-collections v0.2.0
+[1m[92m   Compiling[0m windows-numerics v0.2.0
+[1m[92m   Compiling[0m pkg-config v0.3.32
+[1m[92m   Compiling[0m windows_x86_64_msvc v0.53.1
+[1m[92m   Compiling[0m simd-adler32 v0.3.8
+[1m[92m   Compiling[0m windows v0.61.3
+[1m[92m   Compiling[0m slab v0.4.12
+[1m[92m   Compiling[0m time-core v0.1.8
+[1m[92m   Compiling[0m tauri v2.10.3
+[1m[92m   Compiling[0m num-conv v0.2.0
+[1m[92m   Compiling[0m powerfmt v0.2.0
+[1m[92m   Compiling[0m raw-window-handle v0.6.2
+[1m[92m   Compiling[0m crossbeam-utils v0.8.21
+[1m[92m   Compiling[0m deranged v0.5.8
+[1m[92m   Compiling[0m time-macros v0.2.27
+[1m[92m   Compiling[0m futures-channel v0.3.32
+[1m[92m   Compiling[0m dpi v0.1.2
+[1m[92m   Compiling[0m webview2-com-sys v0.38.2
+[1m[92m   Compiling[0m adler2 v2.0.1
+[1m[92m   Compiling[0m miniz_oxide v0.8.9
+[1m[92m   Compiling[0m time v0.3.47
+[1m[92m   Compiling[0m windows-targets v0.53.5
+[1m[92m   Compiling[0m cookie v0.18.1
+[1m[92m   Compiling[0m zeroize_derive v1.4.3
+[1m[92m   Compiling[0m futures-macro v0.3.32
+[1m[92m   Compiling[0m futures-io v0.3.32
+[1m[92m   Compiling[0m unicode-segmentation v1.12.0
+[1m[92m   Compiling[0m futures-task v0.3.32
+[1m[92m   Compiling[0m futures-util v0.3.32
+[1m[92m   Compiling[0m zeroize v1.8.2
+[1m[92m   Compiling[0m crossbeam-channel v0.5.15
+[1m[92m   Compiling[0m windows-sys v0.60.2
+[1m[92m   Compiling[0m flate2 v1.1.9
+[1m[92m   Compiling[0m crypto-common v0.1.7
+[1m[92m   Compiling[0m block-buffer v0.10.4
+[1m[92m   Compiling[0m fdeflate v0.3.7
+[1m[92m   Compiling[0m webview2-com-macros v0.8.1
+[1m[92m   Compiling[0m windows-version v0.1.7
+[1m[92m   Compiling[0m cmake v0.1.57
+[1m[92m   Compiling[0m fs_extra v1.3.0
+[1m[92m   Compiling[0m mime v0.3.17
+[1m[92m   Compiling[0m aws-lc-sys v0.36.0
+[1m[92m   Compiling[0m png v0.17.16
+[1m[92m   Compiling[0m digest v0.10.7
+[1m[92m   Compiling[0m pxfm v0.1.28
+[1m[92m   Compiling[0m tauri-runtime v2.10.1
+[1m[92m   Compiling[0m subtle v2.6.1
+[1m[92m   Compiling[0m wry v0.54.3
+[1m[92m   Compiling[0m cpufeatures v0.2.17
+[1m[92m   Compiling[0m sha2 v0.10.9
+[1m[92m   Compiling[0m png v0.18.1
+[1m[92m   Compiling[0m moxcms v0.8.1
+[1m[92m   Compiling[0m ico v0.5.0
+[1m[92m   Compiling[0m webview2-com v0.38.2
+[1m[92m   Compiling[0m keyboard-types v0.7.0
+[1m[92m   Compiling[0m http-body v1.0.1
+[1m[92m   Compiling[0m byteorder-lite v0.1.0
+[1m[92m   Compiling[0m bytemuck v1.25.0
+[1m[92m   Compiling[0m tauri-runtime-wry v2.10.1
+[1m[92m   Compiling[0m base64 v0.22.1
+[1m[92m   Compiling[0m image v0.25.10
+[1m[92m   Compiling[0m tauri-codegen v2.5.5
+[1m[92m   Compiling[0m muda v0.17.1
+[1m[92m   Compiling[0m tao v0.34.6
+[1m[92m   Compiling[0m rustls-pki-types v1.14.0
+[1m[92m   Compiling[0m softbuffer v0.4.8
+[1m[92m   Compiling[0m serialize-to-javascript-impl v0.1.2
+[1m[92m   Compiling[0m ring v0.17.14
+[1m[92m   Compiling[0m aws-lc-rs v1.15.3
+[1m[92m   Compiling[0m tower-service v0.3.3
+[1m[92m   Compiling[0m serialize-to-javascript v0.1.2
+[1m[92m   Compiling[0m window-vibrancy v0.6.0
+[1m[92m   Compiling[0m tauri-macros v2.5.5
+[1m[92m   Compiling[0m tray-icon v0.21.3
+[1m[92m   Compiling[0m serde_repr v0.1.20
+[1m[92m   Compiling[0m http-range v0.1.5
+[1m[92m   Compiling[0m httparse v1.10.1
+[1m[92m   Compiling[0m tokio-util v0.7.18
+[1m[92m   Compiling[0m untrusted v0.9.0
+[1m[92m   Compiling[0m try-lock v0.2.5
+[1m[92m   Compiling[0m atomic-waker v1.1.2
+[1m[92m   Compiling[0m h2 v0.4.13
+[1m[92m   Compiling[0m want v0.3.1
+[1m[92m   Compiling[0m schannel v0.1.29
+[1m[92m   Compiling[0m windows-result v0.4.1
+[1m[92m   Compiling[0m windows-strings v0.5.1
+[1m[92m   Compiling[0m httpdate v1.0.3
+[1m[92m   Compiling[0m pin-utils v0.1.0
+[1m[92m   Compiling[0m tower-layer v0.3.3
+[1m[92m   Compiling[0m rustls v0.23.37
+[1m[92m   Compiling[0m hyper v1.8.1
+[1m[92m   Compiling[0m windows-registry v0.6.1
+[1m[92m   Compiling[0m http-body-util v0.1.3
+[1m[92m   Compiling[0m sync_wrapper v1.0.2
+[1m[92m   Compiling[0m ipnet v2.12.0
+[1m[92m   Compiling[0m hyper-util v0.1.20
+[1m[92m   Compiling[0m windows_x86_64_msvc v0.48.5
+[1m[92m   Compiling[0m tower v0.5.3
+[1m[92m   Compiling[0m webpki-roots v1.0.6
+[1m[92m   Compiling[0m zstd-sys v2.0.16+zstd.1.5.7
+[1m[92m   Compiling[0m native-tls v0.2.18
+[1m[92m   Compiling[0m rustls-native-certs v0.8.3
+[1m[92m   Compiling[0m tauri-plugin-fs v2.4.5
+[1m[92m   Compiling[0m ahash v0.8.12
+[1m[92m   Compiling[0m iri-string v0.7.10
+[1m[92m   Compiling[0m ucd-trie v0.1.7
+[1m[92m   Compiling[0m ryu v1.0.23
+[1m[92m   Compiling[0m pest v2.8.6
+[1m[92m   Compiling[0m tower-http v0.6.8
+[1m[92m   Compiling[0m windows-targets v0.48.5
+[1m[92m   Compiling[0m lzma-sys v0.1.20
+[1m[92m   Compiling[0m bzip2-sys v0.1.13+1.0.8
+[1m[92m   Compiling[0m rquickjs-sys v0.8.1
+[1m[92m   Compiling[0m zstd-safe v7.2.4
+[1m[92m   Compiling[0m rust_decimal v1.40.0
+[1m[92m   Compiling[0m winapi v0.3.9
+[1m[92m   Compiling[0m ref-cast v1.0.25
+[1m[92m   Compiling[0m rustversion v1.0.22
+[1m[92m   Compiling[0m vcpkg v0.2.15
+[1m[92m   Compiling[0m libsqlite3-sys v0.28.0
+[1m[92m   Compiling[0m tokio-native-tls v0.3.1
+[1m[92m   Compiling[0m windows-sys v0.48.0
+[1m[92m   Compiling[0m pest_meta v2.8.6
+[1m[92m   Compiling[0m serde_urlencoded v0.7.1
+[1m[92m   Compiling[0m inout v0.1.4
+[1m[92m   Compiling[0m futures-executor v0.3.32
+[1m[92m   Compiling[0m tauri-plugin-dialog v2.6.0
+[1m[92m   Compiling[0m tauri-plugin-updater v2.10.0
+[1m[92m   Compiling[0m tauri-plugin-opener v2.5.3
+[1m[92m   Compiling[0m tauri-plugin-window-state v2.4.1
+[1m[92m   Compiling[0m tauri-plugin-process v2.3.1
+[1m[92m   Compiling[0m tauri-plugin-deep-link v2.4.7
+[1m[92m   Compiling[0m tauri-plugin-log v2.8.0
+[1m[92m   Compiling[0m tauri-plugin-store v2.4.2
+[1m[92m   Compiling[0m ref-cast-impl v1.0.25
+[1m[92m   Compiling[0m rfd v0.16.0
+[1m[92m   Compiling[0m unicode-general-category v1.1.0
+[1m[92m   Compiling[0m crc-catalog v2.4.0
+[1m[92m   Compiling[0m winreg v0.10.1
+[1m[92m   Compiling[0m either v1.15.0
+[1m[92m   Compiling[0m arrayvec v0.7.6
+[1m[92m   Compiling[0m paste v1.0.15
+[1m[92m   Compiling[0m itertools v0.12.1
+[1m[92m   Compiling[0m crc v3.4.0
+[1m[92m   Compiling[0m futures v0.3.32
+[1m[92m   Compiling[0m cipher v0.4.4
+[1m[92m   Compiling[0m pest_generator v2.8.6
+[1m[92m   Compiling[0m hyper-tls v0.6.0
+[1m[92m   Compiling[0m hashbrown v0.14.5
+[1m[92m   Compiling[0m hmac v0.12.1
+[1m[92m   Compiling[0m chrono v0.4.44
+[1m[92m   Compiling[0m toml_datetime v0.6.11
+[1m[92m   Compiling[0m serde_spanned v0.6.9
+[1m[92m   Compiling[0m schemars_derive v1.2.1
+[1m[92m   Compiling[0m async-trait v0.1.89
+[1m[92m   Compiling[0m encoding_rs v0.8.35
+[1m[92m   Compiling[0m utf8-width v0.1.8
+[1m[92m   Compiling[0m error-code v3.3.2
+[1m[92m   Compiling[0m zip v2.4.2
+[1m[92m   Compiling[0m bumpalo v3.20.2
+[1m[92m   Compiling[0m toml_write v0.1.2
+[1m[92m   Compiling[0m fastrand v2.3.0
+[1m[92m   Compiling[0m tempfile v3.27.0
+[1m[92m   Compiling[0m xz2 v0.1.7
+[1m[92m   Compiling[0m toml_edit v0.22.27
+[1m[92m   Compiling[0m zopfli v0.8.3
+[1m[92m   Compiling[0m schemars v1.2.1
+[1m[92m   Compiling[0m clipboard-win v5.4.1
+[1m[92m   Compiling[0m byte-unit v5.2.0
+[1m[92m   Compiling[0m axum-core v0.4.5
+[1m[92m   Compiling[0m pbkdf2 v0.12.2
+[1m[92m   Compiling[0m hashlink v0.9.1
+[1m[92m   Compiling[0m pest_derive v2.8.6
+[1m[92m   Compiling[0m bzip2 v0.5.2
+[1m[92m   Compiling[0m zstd v0.13.3
+[1m[92m   Compiling[0m rquickjs-core v0.8.1
+[1m[92m   Compiling[0m aes v0.8.4
+[1m[92m   Compiling[0m lzma-rs v0.3.0
+[1m[92m   Compiling[0m prost-derive v0.14.4
+[1m[92m   Compiling[0m dirs-sys v0.4.1
+[1m[92m   Compiling[0m sha1 v0.10.6
+[1m[92m   Compiling[0m sse-stream v0.2.6
+[1m[92m   Compiling[0m open v5.3.3
+[1m[92m   Compiling[0m cc-switch v4.0.40 (D:\a\pontex-one-test\pontex-one-test\src-tauri)
+[1m[92m   Compiling[0m zip v4.6.1
+[1m[92m   Compiling[0m brotli-decompressor v4.0.3
+[1m[92m   Compiling[0m tokio-stream v0.1.19
+[1m[92m   Compiling[0m windows-registry v0.5.3
+[1m[92m   Compiling[0m fern v0.7.1
+[1m[92m   Compiling[0m serde_path_to_error v0.1.20
+[1m[92m   Compiling[0m rustls-webpki v0.103.9
+[1m[92m   Compiling[0m rmcp-macros v0.8.5
+[1m[92m   Compiling[0m async-stream-impl v0.3.6
+[1m[92m   Compiling[0m matchit v0.7.3
+[1m[92m   Compiling[0m deflate64 v0.1.11
+[1m[92m   Compiling[0m minisign-verify v0.2.5
+[1m[92m   Compiling[0m fallible-streaming-iterator v0.1.9
+[1m[92m   Compiling[0m constant_time_eq v0.3.1
+[1m[92m   Compiling[0m fallible-iterator v0.3.0
+[1m[92m   Compiling[0m unsafe-libyaml v0.2.11
+[1m[92m   Compiling[0m rusqlite v0.31.0
+[1m[92m   Compiling[0m serde_yaml v0.9.34+deprecated
+[1m[92m   Compiling[0m tokio-rustls v0.26.4
+[1m[92m   Compiling[0m hyper-rustls v0.27.7
+[1m[92m   Compiling[0m rustls-platform-verifier v0.6.2
+[1m[92m   Compiling[0m reqwest v0.13.2
+[1m[92m   Compiling[0m reqwest v0.12.28
+[1m[92m   Compiling[0m async-stream v0.3.6
+[1m[92m   Compiling[0m axum v0.7.9
+[1m[92m   Compiling[0m rmcp v0.8.5
+[1m[92m   Compiling[0m brotli v7.0.0
+[1m[92m   Compiling[0m prost v0.14.4
+[1m[92m   Compiling[0m dirs v5.0.1
+[1m[92m   Compiling[0m json-five v0.3.1
+[1m[92m   Compiling[0m rquickjs v0.8.1
+[1m[92m   Compiling[0m json5 v0.4.1
+[1m[92m   Compiling[0m auto-launch v0.5.0
+[1m[92m   Compiling[0m toml v0.8.23
+[1m[92m   Compiling[0m arboard v3.6.1
+[1m[92m   Compiling[0m process-wrap v8.2.2
+[1m[92m   Compiling[0m winreg v0.52.0
+[1m[92m   Compiling[0m webpki-roots v0.26.11
+[1m[92m   Compiling[0m tauri-plugin-single-instance v2.4.0
+[1m[92m   Compiling[0m tower v0.4.13
+[1m[92m   Compiling[0m sys-locale v0.3.2
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 12m 08s
+       Built application at: D:\a\pontex-one-test\pontex-one-test\src-tauri\target\x86_64-pc-windows-msvc\release\pontex-one.exe
+        Info Patching D:\a\pontex-one-test\pontex-one-test\src-tauri\target\x86_64-pc-windows-msvc\release\pontex-one.exe with bundle type information: msi
+        Info Verifying wix package
+ Downloading https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip
+        Info validating hash
+        Info extracting WIX
+        Info Target: x64
+ Downloading https://go.microsoft.com/fwlink/p/?LinkId=2124703
+     Running candle for "D:\\a\\pontex-one-test\\pontex-one-test\\src-tauri\\target\\x86_64-pc-windows-msvc\\release\\wix\\x64\\main.wxs"
+     Running candle for "D:\\a\\pontex-one-test\\pontex-one-test\\src-tauri\\../release/license.wxs"
+     Running light to produce D:\a\pontex-one-test\pontex-one-test\src-tauri\target\x86_64-pc-windows-msvc\release\bundle\msi\PonteX One_0.12.1_x64_zh-CN.msi
+     Running light to produce D:\a\pontex-one-test\pontex-one-test\src-tauri\target\x86_64-pc-windows-msvc\release\bundle\msi\PonteX One_0.12.1_x64_en-US.msi
+    Finished 1 bundle at:
+        D:\a\pontex-one-test\pontex-one-test\src-tauri\target\x86_64-pc-windows-msvc\release\bundle\msi\PonteX One_0.12.1_x64_zh-CN.msi (11.95 MiB)
+        D:\a\pontex-one-test\pontex-one-test\src-tauri\target\x86_64-pc-windows-msvc\release\bundle\msi\PonteX One_0.12.1_x64_en-US.msi (11.95 MiB)
+
+✓ D:\a\pontex-one-test\pontex-one-test\src-tauri\target\x86_64-pc-windows-msvc\release\pontex-one.exe 只依赖 Windows 自带的 DLL
