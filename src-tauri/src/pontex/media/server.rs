@@ -17,6 +17,9 @@ use tokio::net::TcpListener;
 
 use super::{tools, Media, CONTRACT};
 
+/// 桥接放进 `tools/call` 的 `_meta` 里的键：Agent 所在的文件夹（协议留给实现方的扩展位，按域名加前缀）。
+pub const WORKDIR: &str = "com.ponte-x/workdir";
+
 /// 支持的协议版本，新的在前。客户端要的在里面就用它，否则给最新的、由客户端决定。
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 

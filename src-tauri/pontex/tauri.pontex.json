@@ -40,7 +40,7 @@
   "bundle": {
     "createUpdaterArtifacts": false,
     "publisher": "PonteX",
-    "copyright": "PonteX. Built on CC Switch (MIT).",
+    "copyright": "© PonteX",
     "category": "DeveloperTool",
     "shortDescription": "一把钥匙，畅用主流 Agent",
     "icon": [

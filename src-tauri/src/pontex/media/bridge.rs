@@ -50,6 +50,7 @@ async fn serve() -> i32 {
         let (Some(id), Some(method)) = (message.get("id").cloned(), message["method"].as_str()) else { continue };
         if method == "tools/call" {
             let one = one.clone();
+            let message = with_workdir(message, std::env::current_dir().ok().as_deref());
             tokio::spawn(async move { write(&one.call(message).await) });
         } else {
             write(&server::local(id, method, &message["params"]));
@@ -117,6 +118,21 @@ impl One {
     }
 }
 
+/// 带上 Agent 所在的文件夹（Agent 在哪个文件夹里启动，就在那里启动我们），One 据此把成品存进这个项目。
+/// 放在协议留给实现方的 `_meta` 里，不改工具参数；Agent 自己传了的 `_meta` 原样保留。
+pub fn with_workdir(mut message: Value, dir: Option<&std::path::Path>) -> Value {
+    let Some(dir) = dir.and_then(|d| d.to_str()) else { return message };
+    if !message["params"].is_object() {
+        message["params"] = json!({});
+    }
+    let params = &mut message["params"];
+    if !params["_meta"].is_object() {
+        params["_meta"] = json!({});
+    }
+    params["_meta"][server::WORKDIR] = json!(dir);
+    message
+}
+
 /// One 正在用的端口和本机令牌。每次现读：One 重启后可能换了端口。
 fn endpoint() -> Option<(u16, String)> {
     let saved: store::Store = serde_json::from_slice(&std::fs::read(store::path()).ok()?).ok()?;
@@ -152,4 +168,23 @@ fn failure(id: &Value, code: &str, text: &str) -> Value {
 #[cfg(test)]
 pub async fn forward(message: Value) -> Value {
     One::new().call(message).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calls_carry_the_agents_folder_without_touching_the_arguments() {
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "pontex_generate_image", "arguments": { "prompt": "猫" } } });
+        let sent = with_workdir(call.clone(), Some(std::path::Path::new("/Users/me/PonteX/海报")));
+        assert_eq!(sent["params"]["_meta"][server::WORKDIR], "/Users/me/PonteX/海报");
+        assert_eq!(sent["params"]["arguments"], call["params"]["arguments"]);
+        assert_eq!(with_workdir(call.clone(), None), call);
+        // Agent 自己带的 _meta 保留。
+        let own = json!({ "params": { "_meta": { "progressToken": 7 } } });
+        let sent = with_workdir(own, Some(std::path::Path::new("/x")));
+        assert_eq!(sent["params"]["_meta"]["progressToken"], 7);
+        assert_eq!(sent["params"]["_meta"][server::WORKDIR], "/x");
+    }
 }

@@ -18,7 +18,7 @@ use super::media::{self, Media};
 use super::skills::{self, Installed, Preview, Ready};
 use super::store::{Prefs, Target, Verify};
 use super::upstream::{self, Engine};
-use super::{autostart, diagnose, places, toolbox, tray, update, verify};
+use super::{autostart, diagnose, mcp, places, toolbox, tray, update, verify};
 
 const EVENT_STATE: &str = "px://state";
 const EVENT_SKILL: &str = "px://skill";
@@ -354,12 +354,25 @@ async fn px_open(app: AppHandle, target: String, agent: Option<AgentId>) -> Resu
         "download" => "https://docs.ponte-x.com/pontex-one",
         "console" => API_ORIGIN,
         "skills" => "https://skills.ponte-x.com",
-        "upstream" => "https://github.com/farion1231/cc-switch",
+        "github-token" => "https://github.com/settings/personal-access-tokens/new",
+        "runtime-node" => "https://nodejs.org/zh-cn/download",
+        "runtime-uv" => "https://docs.astral.sh/uv/getting-started/installation/",
+        "runtime-docker" => "https://docs.docker.com/get-started/get-docker/",
         "install" => agent.ok_or("missing agent")?.install_url(),
         "workbuddy" => return upstream::open_workbuddy().await,
         "codex-app" => return blocking(installer::desktop::open).await?,
         "data" => {
             let dir = upstream::device_dir();
+            return app
+                .opener()
+                .open_path(dir.to_string_lossy(), None::<&str>)
+                .map_err(|e| e.to_string());
+        }
+        // 新建的文件夹默认放的地方：还没有就先建出来。
+        "folders" => {
+            let custom = app.state::<Runtime>().core()?.prefs().folders_dir;
+            let dir = places::default_dir(custom.as_deref());
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             return app
                 .opener()
                 .open_path(dir.to_string_lossy(), None::<&str>)
@@ -595,9 +608,9 @@ async fn px_mcp_delete(runtime: State<'_, Runtime>, id: String) -> Result<(), St
     blocking(move || worker.engine().mcp_delete(&id)).await?
 }
 
-/// 试着连一下：`ok` 能用、`login` 要先登录、`failed` 连不上。
+/// 试着连一下：`ok` 能用、`login` 要先登录、`failed` 连不上（带原因）。
 #[tauri::command]
-async fn px_mcp_check(runtime: State<'_, Runtime>, ids: Vec<String>) -> Result<Vec<(String, &'static str)>, String> {
+async fn px_mcp_check(runtime: State<'_, Runtime>, ids: Vec<String>) -> Result<Vec<mcp::Health>, String> {
     let core = runtime.core()?;
     let worker = core.clone();
     let servers = blocking(move || {
@@ -606,7 +619,19 @@ async fn px_mcp_check(runtime: State<'_, Runtime>, ids: Vec<String>) -> Result<V
             .collect::<Vec<_>>()
     })
     .await?;
-    Ok(upstream::mcp_check(servers).await)
+    Ok(mcp::check(servers).await)
+}
+
+/// 这台电脑上有没有 Node.js、uv、Docker：添加 MCP 时先说缺什么。
+#[tauri::command]
+async fn px_mcp_runtimes() -> Result<mcp::Runtimes, String> {
+    blocking(mcp::runtimes).await
+}
+
+/// 添加 MCP 时点「粘贴」才读剪贴板。
+#[tauri::command]
+async fn px_clipboard_text() -> Result<String, String> {
+    blocking(mcp::clipboard_text).await?
 }
 
 #[tauri::command]
@@ -1126,6 +1151,8 @@ pub fn run() {
             px_mcp_save,
             px_mcp_delete,
             px_mcp_check,
+            px_mcp_runtimes,
+            px_clipboard_text,
             px_update_check,
             px_update_install,
         ])

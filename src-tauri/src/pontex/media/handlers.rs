@@ -53,10 +53,10 @@ struct ImageArgs {
     options: Map<String, Value>,
 }
 
-pub async fn image(media: &Arc<Media>, args: Value) -> Outcome {
+pub async fn image(media: &Arc<Media>, args: Value, workdir: Option<&Path>) -> Outcome {
     let params = args.clone();
     let a: ImageArgs = parse(args)?;
-    let dir = output_dir(media, a.output_dir.as_deref())?;
+    let dir = output_dir(media, a.output_dir.as_deref(), workdir)?;
     let (model, _) = pick(media, a.model, IMAGE).await?;
     let mut body = a.options;
     body.insert("model".into(), json!(model));
@@ -92,10 +92,10 @@ struct VideoArgs {
     options: Map<String, Value>,
 }
 
-pub async fn video(media: &Arc<Media>, args: Value) -> Outcome {
+pub async fn video(media: &Arc<Media>, args: Value, workdir: Option<&Path>) -> Outcome {
     let params = args.clone();
     let a: VideoArgs = parse(args)?;
-    let dir = output_dir(media, a.output_dir.as_deref())?;
+    let dir = output_dir(media, a.output_dir.as_deref(), workdir)?;
     let (model, _) = pick(media, a.model, VIDEO).await?;
     let mut body = a.options;
     body.insert("model".into(), json!(model));
@@ -232,11 +232,15 @@ async fn pick(media: &Media, chosen: Option<String>, kinds: &[&str]) -> Result<(
     }
 }
 
-fn output_dir(media: &Media, chosen: Option<&str>) -> Result<PathBuf, String> {
+/// Agent 传了就用它传的；没传按 [`places::output_dir`]：存进 Agent 所在的项目，不在项目里就按日期放。
+fn output_dir(media: &Media, chosen: Option<&str>, workdir: Option<&Path>) -> Result<PathBuf, String> {
     match chosen.map(str::trim).filter(|s| !s.is_empty()) {
         Some(dir) if Path::new(dir).is_absolute() => Ok(PathBuf::from(dir)),
         Some(dir) => Err(format!("output_dir 要传绝对路径，「{dir}」不是。")),
-        None => Ok(places::default_dir(media.core.prefs().folders_dir.as_deref()).join("pontex-output")),
+        None => {
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            Ok(places::output_dir(media.core.prefs().folders_dir.as_deref(), workdir, &today))
+        }
     }
 }
 

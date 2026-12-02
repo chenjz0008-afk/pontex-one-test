@@ -33,13 +33,16 @@ export function Settings({ snapshot, t, onConnect }: { snapshot: Snapshot; t: T;
       </Group>
       <Group title={t.foldersSection}>
         <Item label={t.foldersDefault} hint={t.foldersDefaultHint(isWindows ? "OneDrive" : "iCloud")} path={folders?.default_dir}>
-          <Button
-            onClick={() =>
-              void api.pickFolder(folders?.default_dir ?? null).then((dir) => dir && save({ folders_dir: dir }))
-            }
-          >
-            {t.change}
-          </Button>
+          <span className="key-side">
+            <Button kind="quiet" onClick={() => void api.open("folders")}>{t.open}</Button>
+            <Button
+              onClick={() =>
+                void api.pickFolder(folders?.default_dir ?? null).then((dir) => dir && save({ folders_dir: dir }))
+              }
+            >
+              {t.change}
+            </Button>
+          </span>
         </Item>
         <Item label={t.openFolderToo} hint={t.openFolderTooHint(t.finder(isWindows))} htmlFor="px-open-folder">
           <input id="px-open-folder" type="checkbox" role="switch" checked={snapshot.prefs.open_folder} onChange={(e) => save({ open_folder: e.target.checked })} />
@@ -98,11 +101,6 @@ export function Settings({ snapshot, t, onConnect }: { snapshot: Snapshot; t: T;
           </Item>
         </Group>
       )}
-      <Group title={t.aboutSection}>
-        <Item label={t.about(snapshot.version, snapshot.engine)} hint={t.license}>
-          <Button onClick={() => void api.open("upstream")}>CC Switch</Button>
-        </Item>
-      </Group>
       {confirming && <Disconnect snapshot={snapshot} t={t} onClose={() => setConfirming(false)} />}
     </section>
   );

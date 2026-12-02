@@ -125,6 +125,37 @@ pub fn default_dir(custom: Option<&str>) -> PathBuf {
     }
 }
 
+/// 出图、出视频存到哪：存进项目自己的 `pontex-output`。`~/PonteX` 里只放项目文件夹。
+///
+/// 依次看：Agent 传了绝对路径就用它；Agent 是在一个项目文件夹里启动的（见 [`project_dir`]）就存到那里；
+/// 都没有（比如从桌面应用里调用、或者 Agent 在个人文件夹根上），按当天日期在默认位置下建一个，
+/// 这一天零散的成品都在一起，和项目文件夹并排、同样能在「打开」里用。
+pub fn output_dir(custom: Option<&str>, workdir: Option<&Path>, today: &str) -> PathBuf {
+    match workdir.and_then(|dir| project_dir(dir, &upstream::home())) {
+        Some(project) => project.join(OUTPUT),
+        None => default_dir(custom).join(today).join(OUTPUT),
+    }
+}
+
+/// 项目里放成品的文件夹名（技能、文档里也这么写）。
+pub const OUTPUT: &str = "pontex-output";
+
+/// Agent 所在的文件夹能不能当作项目：在个人文件夹里、不是个人文件夹本身、
+/// 不在隐藏文件夹（`~/.codex` 一类）或系统资料夹（`~/Library`、`~/AppData`）里。
+/// 桌面应用的工作目录常常是 `/` 或安装目录，这些都不算，免得把成品存到奇怪的地方。
+fn project_dir(workdir: &Path, home: &Path) -> Option<PathBuf> {
+    if !workdir.is_absolute() || !workdir.is_dir() {
+        return None;
+    }
+    let inside = workdir.strip_prefix(home).ok()?;
+    let mut parts = inside.components().map(|c| c.as_os_str().to_string_lossy().to_string());
+    let first = parts.next()?;
+    if ["Library", "AppData"].contains(&first.as_str()) || first.starts_with('.') || parts.any(|p| p.starts_with('.')) {
+        return None;
+    }
+    Some(workdir.to_path_buf())
+}
+
 /// 名字有问题时返回错误码，界面翻成人话。
 pub fn check_name(name: &str) -> Result<&str, &'static str> {
     let name = name.trim();
@@ -402,6 +433,36 @@ mod tests {
         assert_eq!(default_dir(None), upstream::home().join("PonteX"));
         assert_eq!(default_dir(Some("  ")), upstream::home().join("PonteX"));
         assert_eq!(default_dir(Some("/tmp/x")), PathBuf::from("/tmp/x"));
+    }
+
+    #[test]
+    fn media_lands_in_the_project_the_agent_runs_in() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let project = home.join("PonteX").join("保温杯广告");
+        let deep = home.join("code").join("site").join("src");
+        for dir in [&project, &deep, &home.join(".codex"), &home.join("Library").join("x"), &home.join("code").join(".git")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        assert_eq!(project_dir(&project, home), Some(project.clone()));
+        assert_eq!(project_dir(&deep, home), Some(deep.clone()));
+        // 个人文件夹本身、隐藏文件夹、系统资料夹、个人文件夹以外、不存在的都不算项目。
+        assert_eq!(project_dir(home, home), None);
+        assert_eq!(project_dir(&home.join(".codex"), home), None);
+        assert_eq!(project_dir(&home.join("code").join(".git"), home), None);
+        assert_eq!(project_dir(&home.join("Library").join("x"), home), None);
+        assert_eq!(project_dir(Path::new("/"), home), None);
+        assert_eq!(project_dir(&home.join("gone"), home), None);
+        assert_eq!(project_dir(Path::new("relative/dir"), home), None);
+    }
+
+    #[test]
+    fn loose_media_goes_into_a_dated_folder_next_to_the_projects() {
+        let custom = tempfile::tempdir().unwrap();
+        let custom = custom.path().to_str().unwrap();
+        assert_eq!(output_dir(Some(custom), None, "2026-12-02"), PathBuf::from(custom).join("2026-12-02").join(OUTPUT));
+        assert_eq!(output_dir(Some(custom), Some(Path::new("/")), "2026-12-02"), PathBuf::from(custom).join("2026-12-02").join(OUTPUT));
+        assert_eq!(output_dir(None, None, "2026-12-02"), upstream::home().join("PonteX").join("2026-12-02").join(OUTPUT));
     }
 
     /// 真机上跑：终端真的打开了、进到了文件夹、把命令启动了。会弹窗口，只在 CI 的真机上跑。

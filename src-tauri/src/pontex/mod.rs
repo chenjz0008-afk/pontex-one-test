@@ -13,6 +13,7 @@ mod installer;
 mod key;
 mod links;
 mod live;
+mod mcp;
 mod media;
 mod models;
 mod overrides;

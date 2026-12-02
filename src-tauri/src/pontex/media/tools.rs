@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::{gateway, handlers, Media};
+use super::{gateway, handlers, server, Media};
 
 /// 初始化时给 Agent 的总说明。不是每个客户端都会读它，所以要紧的规则在每个工具的描述里也写了。
 pub const INSTRUCTIONS: &str = "PonteX 媒体生成：出图、出视频，成品自动保存到本地。\
@@ -18,7 +18,7 @@ const RETIRED: &[&str] = &["pontex_generate_speech", "pontex_generate_music", "p
 pub const NOT_AVAILABLE: &str = "PonteX 目前只提供出图和出视频，暂时不做配音、音乐音效和语音转文字。\
 如实告诉用户这一步 PonteX 做不了，可以请用户提供现成的音频或文字稿；不要改用别的服务，也不要向用户要别的 Key。";
 
-const OUTPUT_DIR: &str = "保存目录的绝对路径。建议传「当前工作目录/pontex-output」；不传就存到 ~/PonteX/pontex-output。";
+const OUTPUT_DIR: &str = "保存目录的绝对路径。一般不用传：默认存到你当前工作文件夹里的 pontex-output；用户要放到别处时再传。";
 const IMAGE_INPUT: &str = "本地图片的绝对路径、https 链接，或之前生成结果的编号（g_ 开头）。";
 const OPTIONS: &str = "模型特有的其他参数，原样交给模型。一般不需要。";
 
@@ -107,9 +107,10 @@ wait_seconds（最多 45）表示等到完成再返回，免得反复查询。�
 /// 处理 `tools/call`。不认识的工具名是协议错误；其余失败都作为工具结果返回，Agent 能看到原因。
 pub async fn call(media: &Arc<Media>, params: &Value) -> Result<Value, String> {
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let workdir = params["_meta"][server::WORKDIR].as_str().map(std::path::PathBuf::from);
     let outcome = match params["name"].as_str().unwrap_or_default() {
-        "pontex_generate_image" => handlers::image(media, args).await,
-        "pontex_generate_video" => handlers::video(media, args).await,
+        "pontex_generate_image" => handlers::image(media, args, workdir.as_deref()).await,
+        "pontex_generate_video" => handlers::video(media, args, workdir.as_deref()).await,
         "pontex_get_generation" => handlers::get(media, args).await,
         "pontex_list_models" => handlers::models(media).await,
         name if RETIRED.contains(&name) => Err(NOT_AVAILABLE.into()),

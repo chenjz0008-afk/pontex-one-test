@@ -50,3 +50,13 @@ CDN 路径带构建哈希，换构建后可能失效；这两张 PNG 已按原�
 
 - 品牌图形只用于标识对应产品，不做二次创作；WorkBuddy 商标归腾讯云 CodeBuddy 所有。
 - 新增素材请沿用「品牌-用途」命名，并在上表补一行，避免下次找不到出处。
+
+## 常用 MCP 的 logo
+
+| 文件 | 用途 |
+| --- | --- |
+| `playwright-logo.svg` | Playwright 官方 logo（取自 playwright.dev），AI 工具箱里「浏览器」那一行的图标位 |
+
+GitHub 的图形用 `src/icons/extracted/github.svg`（单色，深色主题下反白）。
+内置的「PonteX 媒体生成」用 `pontex-mark.svg`，在界面里改成紫色方块上的白色图形（`ui.tsx` 的 `MARK_TILE`），
+和标题栏的「白底紫色图形」反过来，免得看成同一个东西。

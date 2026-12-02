@@ -129,6 +129,15 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     crate::config::atomic_write_private(path, data).map_err(err)
 }
 
+/// 登录 shell 里的 PATH（macOS / Linux 从程序坞打开时，进程只带系统最小的 PATH，nvm、Homebrew 装的都不在里面）。
+/// 第一次会跑一下登录 shell（最多 10 秒），之后整个进程共用；异步代码里放进 `spawn_blocking`。
+pub fn login_path() -> Option<String> {
+    #[cfg(not(target_os = "windows"))]
+    return crate::commands::cached_login_shell_path();
+    #[cfg(target_os = "windows")]
+    return None;
+}
+
 /// 跟随用户的代理设置，不跟随跳转。
 pub fn http(url: &str) -> Result<reqwest::Client, String> {
     crate::proxy::http_client::no_redirect_for_url(url)

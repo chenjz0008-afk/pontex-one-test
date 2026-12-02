@@ -217,6 +217,8 @@ export interface Toolbox {
 }
 
 export type McpHealth = "ok" | "login" | "failed";
+/** 连不上的原因（后台 `pontex::mcp::Why`）。 */
+export type McpWhy = "node" | "uv" | "docker" | "missing" | "auth" | "network" | "server" | "command";
 
 export interface Snapshot {
   version: string;
@@ -358,7 +360,11 @@ export const api = {
   mcpSave: (id: string | null, name: string, server: Record<string, unknown>, on: AgentId[]) =>
     invoke<string>("px_mcp_save", { id, name, server, on }),
   mcpDelete: (id: string) => invoke<void>("px_mcp_delete", { id }),
-  mcpCheck: (ids: string[]) => invoke<[string, McpHealth][]>("px_mcp_check", { ids }),
+  mcpCheck: (ids: string[]) => invoke<[string, McpHealth, McpWhy | null][]>("px_mcp_check", { ids }),
+  /** 这台电脑上有没有 Node.js、uv、Docker。 */
+  mcpRuntimes: () => invoke<Record<"node" | "uv" | "docker", boolean>>("px_mcp_runtimes"),
+  /** 点「粘贴」时才读剪贴板。 */
+  clipboardText: () => invoke<string>("px_clipboard_text"),
 };
 
 export const onState = (handler: (view: View) => void) =>

@@ -43,6 +43,8 @@ function inline(svg: string, className: string, fills: Record<string, string>) {
 const MARK = inline(markSvg, "mark", { "#5D2AA6": "var(--mk1)", "#3C1867": "var(--mk2)", "#391765": "var(--mk3)" });
 const WORDMARK = inline(wordmarkSvg, "wm", { black: "currentColor" });
 const ONE = inline(oneSvg, "one", { "#7459D9": "var(--one)" });
+/** 内置 MCP 的图标位：白色图形放在紫色方块上（和标题栏的「紫色图形 + 白底」反过来，一眼分得开）。 */
+export const MARK_TILE = inline(markSvg, "mark", { "#5D2AA6": "#fff", "#3C1867": "rgba(255,255,255,.78)", "#391765": "rgba(255,255,255,.78)" });
 
 export function Brand(_: { t: T }) {
   return (
