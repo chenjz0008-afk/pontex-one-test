@@ -60,7 +60,7 @@ impl AgentId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum Install {
     Checking,
@@ -109,18 +109,32 @@ fn managed(id: AgentId) -> Option<String> {
     super::installer::layout::Layout::new(upstream::device_dir()).managed(id)
 }
 
+/// PATH 之外、命令行工具常装的位置：各家官方安装脚本、npm、bun、volta、Homebrew，以及我们自己的。
+pub fn extra_dirs() -> Vec<PathBuf> {
+    let home = upstream::home();
+    let mut dirs: Vec<PathBuf> = [".local/bin", ".npm-global/bin", ".bun/bin", ".grok/bin", ".volta/bin"]
+        .into_iter()
+        .map(|rel| home.join(rel))
+        .collect();
+    #[cfg(not(windows))]
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    #[cfg(windows)]
+    {
+        for (var, rel) in [("APPDATA", "npm"), ("LOCALAPPDATA", r"pnpm"), ("LOCALAPPDATA", r"Programs\claude")] {
+            if let Some(base) = std::env::var_os(var) {
+                dirs.push(PathBuf::from(base).join(rel));
+            }
+        }
+    }
+    dirs.push(super::installer::layout::Layout::new(upstream::device_dir()).bin());
+    dirs
+}
+
 pub(crate) fn find_executable(name: &str) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|paths| std::env::split_paths(&paths).collect())
         .unwrap_or_default();
-    let home = upstream::home();
-    for rel in [".local/bin", ".npm-global/bin", ".bun/bin", ".grok/bin", ".volta/bin"] {
-        dirs.push(home.join(rel));
-    }
-    #[cfg(not(windows))]
-    for abs in ["/opt/homebrew/bin", "/usr/local/bin"] {
-        dirs.push(PathBuf::from(abs));
-    }
+    dirs.extend(extra_dirs());
     let names: &[String] = &if cfg!(windows) {
         vec![format!("{name}.exe"), format!("{name}.cmd")]
     } else {

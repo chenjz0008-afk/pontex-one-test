@@ -23,7 +23,7 @@ const zh = {
   planNowPontex: "已是 PonteX",
   planNowOther: (name: string) => `${name} → PonteX，可随时切回`,
   planNowOtherKept: (name: string) => name,
-  planNowMissing: "未安装，装好后自动接入",
+  planNowMissing: "未安装，装好后一点就能切到 PonteX",
   planNowBroken: "配置文件有语法错误，不会改动",
   planNowWb: "添加 PonteX 模型，不改其他模型",
   planVerifyNote: "接入后会用每个 Agent 的主模型各发一次最小请求来确认可用，产生极少量用量。",
@@ -65,7 +65,6 @@ const zh = {
   gotIt: "知道了",
   // 设置
   keySection: "PonteX Key",
-  generalSection: "通用",
   language: "语言",
   languageAuto: "跟随系统",
   autostart: "开机自动启动",
@@ -131,7 +130,6 @@ const zh = {
   installNode: "Gemini CLI 需要 Node，会附带一份只给它用的。",
   installThen: "装好后自动接入 PonteX。",
   installStart: "开始安装",
-  installed: (names: string, commands: string) => `${names} 装好了。新开一个终端，输入 ${commands} 就能用。`,
   downloadingNode: "正在下载 Node",
   downloadingRuntime: "正在下载微软 VC++ 运行库",
   retryIn: (s: number) => `下载源暂时不可用，${s} 秒后自动重试`,
@@ -147,7 +145,6 @@ const zh = {
   appSafe: "官方源和镜像并行下载，核对 OpenAI 的官方签名后才安装；之后由它自己更新。",
   appAdmin: "安装时 Windows 会请您确认一次：Codex 自带一个后台安全服务，系统规定装服务要管理员同意。",
   appFailed: "桌面版暂时查不到，可以先装命令行版",
-  appDone: "Codex 桌面版装好了，已接入 PonteX。",
   openApp: "打开 Codex",
   installApp: "安装桌面版",
   phases: {
@@ -203,7 +200,8 @@ const zh = {
   changeOnce: "换个位置",
   createAndOpen: "新建并打开",
   launched: (name: string, folder: string) => `已在「${folder}」里打开 ${name}`,
-  launchedSub: "终端窗口在最前面，直接打字说要做什么就行",
+  launchedSub: (windows: boolean): string =>
+    windows ? "终端窗口已经打开。没看到的话，点任务栏里闪烁的图标。" : "终端窗口在最前面，直接打字说要做什么就行",
   dirNames: { Documents: "文稿", Desktop: "桌面", Downloads: "下载" } as Record<string, string>,
   skillsTab: "技能",
   mcpTab: "MCP",
@@ -342,6 +340,33 @@ const zh = {
   autoUpdate: "自动更新",
   autoUpdateHint: "有新版本时在后台下好，准备好后提醒你",
   updateRequired: (v: string) => `需要更新到 ${v} 以上才能继续正常使用。`,
+  // 外观
+  appearanceSection: "外观与语言",
+  appearance: "外观",
+  themes: { auto: "跟随系统", light: "浅色", dark: "深色" } as Record<"auto" | "light" | "dark", string>,
+  themeHints: { auto: "跟着电脑的浅色、深色一起变", light: "一直用浅色", dark: "一直用深色" } as Record<"auto" | "light" | "dark", string>,
+  systemSection: "系统",
+  // 没开通模型、准备好了可以切
+  modelsMissing: (names: string) => `Key 有效。${names} 的模型还没开通，照常接入、照常安装就行；开通后会提醒你，一点就能切到 PonteX。`,
+  modelsNone: "Key 有效，但还没开通任何模型。照常接入、照常安装就行；开通后会提醒你，一点就能切到 PonteX。",
+  openModels: "去开通",
+  waitModel: "等模型开通",
+  noModelHint: "这把 Key 还没开通它能用的模型",
+  switchToPontex: "切到 PonteX",
+  readyTitle: (name: string) => `${name} 可以切到 PonteX 了`,
+  readyInstalled: (name: string) => `${name} 装好了，可以切到 PonteX`,
+  // 装好了
+  installedTitle: (name: string) => `${name} 装好了`,
+  agentUpdated: (name: string, version: string) => `${name} 已更新到 ${version}`,
+  installedSub: (command: string) => `新开一个终端，输入 ${command} 就能用；也可以在这里点「打开」。`,
+  appInstalled: "Codex 桌面版装好了",
+  codexHint: (windows: boolean): string =>
+    windows
+      ? "以后要用 Codex，在 PonteX 里点「打开」就行；开始菜单里也能找到「Codex」，桌面上没有它的图标。"
+      : "以后要用 Codex，在 PonteX 里点「打开」就行；程序坞的「App」里也能找到它。",
+  desktopIcon: "在桌面放个图标",
+  desktopIconDone: "桌面上已经放好 Codex 的图标",
+  downloadedKept: "已下载，不用重新下载",
 };
 
 type Dict = typeof zh;
@@ -408,7 +433,6 @@ const en: Dict = {
   coexist: "CC Switch found. Both apps manage the same agent config; the last action wins.",
   gotIt: "Got it",
   keySection: "PonteX key",
-  generalSection: "General",
   language: "Language",
   languageAuto: "System",
   autostart: "Start at login",
@@ -473,7 +497,6 @@ const en: Dict = {
   installNode: "Gemini CLI needs Node; a private copy is included.",
   installThen: "Connects to PonteX once installed.",
   installStart: "Install",
-  installed: (names, commands) => `${names} installed. Open a new terminal and run ${commands}.`,
   downloadingNode: "Downloading Node",
   downloadingRuntime: "Downloading the Microsoft VC++ runtime",
   retryIn: (s) => `Download sources are unavailable. Retrying in ${s}s`,
@@ -489,7 +512,6 @@ const en: Dict = {
   appSafe: "Downloaded from the official source and mirrors in parallel; installed only after OpenAI's signature checks out. It updates itself afterwards.",
   appAdmin: "Windows will ask you to confirm once: Codex includes a background security service, and installing a service needs admin approval.",
   appFailed: "The desktop app can't be looked up right now. You can install the command line first.",
-  appDone: "The Codex desktop app is installed and connected to PonteX.",
   openApp: "Open Codex",
   installApp: "Install the desktop app",
   phases: {
@@ -544,7 +566,10 @@ const en: Dict = {
   changeOnce: "Change location",
   createAndOpen: "Create and open",
   launched: (name, folder) => `Opened ${name} in “${folder}”`,
-  launchedSub: "The terminal window is in front — just type what you want done",
+  launchedSub: (windows) =>
+    windows
+      ? "The terminal window is open. Don't see it? Click the flashing icon on the taskbar."
+      : "The terminal window is in front — just type what you want done",
   dirNames: { Documents: "Documents", Desktop: "Desktop", Downloads: "Downloads" },
   skillsTab: "Skills",
   mcpTab: "MCP",
@@ -682,6 +707,30 @@ const en: Dict = {
   autoUpdate: "Automatic updates",
   autoUpdateHint: "Downloads new versions in the background and tells you when they're ready",
   updateRequired: (v) => `Please update to ${v} or later to keep things working.`,
+  appearanceSection: "Appearance & language",
+  appearance: "Appearance",
+  themes: { auto: "System", light: "Light", dark: "Dark" },
+  themeHints: { auto: "Follows your computer's light or dark mode", light: "Always light", dark: "Always dark" },
+  systemSection: "System",
+  modelsMissing: (names) => `The key is valid. Models for ${names} aren't enabled yet — connect and install as usual; we'll tell you when you can switch to PonteX.`,
+  modelsNone: "The key is valid but has no models enabled yet. Connect and install as usual; we'll tell you when you can switch to PonteX.",
+  openModels: "Enable models",
+  waitModel: "Waiting for models",
+  noModelHint: "This key has no model this agent can use yet",
+  switchToPontex: "Switch to PonteX",
+  readyTitle: (name) => `${name} can switch to PonteX now`,
+  readyInstalled: (name) => `${name} is installed and can switch to PonteX`,
+  installedTitle: (name) => `${name} is installed`,
+  agentUpdated: (name, version) => `${name} is updated to ${version}`,
+  installedSub: (command) => `Open a new terminal and run ${command}, or click Open here.`,
+  appInstalled: "The Codex desktop app is installed",
+  codexHint: (windows) =>
+    windows
+      ? "To use Codex later, click Open in PonteX. It's also in the Start menu as “Codex” — there's no desktop icon."
+      : "To use Codex later, click Open in PonteX. It's also in Apps in the Dock.",
+  desktopIcon: "Add a desktop icon",
+  desktopIconDone: "Codex is on your desktop now",
+  downloadedKept: "Already downloaded — no need to download again",
 };
 
 export type T = Dict & { lang: "zh" | "en" };
@@ -746,7 +795,8 @@ const REASONS: Record<string, [string, string]> = {
   INSTALL_CONFLICT: ["几个下载源给出的同一版本对不上，为安全起见没有安装，请稍后再试。", "Sources disagree about the same version. Nothing was installed for safety; try again later."],
   INSTALL_OLD_OS: ["这台电脑的系统版本太旧，装不了 Codex 桌面版（macOS 需 13 以上，Windows 需 10 的 2004 版以上），可以改装命令行版。", "This system is too old for the Codex desktop app (macOS 13+ or Windows 10 2004+). The command line works."],
   INSTALL_APP_TAKEN: ["「应用程序」里已经有一个叫 ChatGPT 的其他应用，为免覆盖没有安装。请先把它移走或改名。", "Another app named ChatGPT is already in Applications. It wasn't overwritten; move or rename it first."],
-  INSTALL_DENIED: ["Windows 的确认框里没有点「是」，没有安装。已下载的内容会保留。", "The Windows prompt wasn't approved, so nothing was installed."],
+  INSTALL_DENIED: ["Windows 的确认框里没有点「是」，没有安装。安装包已经下好，再点一次不用重新下载。", "The Windows prompt wasn't approved, so nothing was installed. The download is kept — trying again won't download it again."],
+  NO_MODEL: ["这把 Key 还没开通它能用的模型，开通后会提醒你切换。", "This key has no model this agent can use yet. We'll tell you when you can switch."],
   INSTALL_DEPENDENCY: ["这台电脑缺少它需要的系统组件，没有启用。请导出诊断信息发给我们。", "This computer is missing a system component it needs. Not enabled; please send us a diagnostic report."],
   INSTALL_EXISTS: ["不是由 PonteX One 安装的，没有改动。", "Not installed by PonteX One. Nothing was changed."],
   SKILL_NOT_FOUND: ["没有找到这个技能。", "Skill not found."],
@@ -790,7 +840,13 @@ export function statusText(t: T, agent: Agent): string {
     case "not-installed":
       return z ? "未安装" : "Not installed";
     case "waiting":
-      return z ? "未安装 · 装好后自动接入" : "Not installed · connects once installed";
+      return z ? "未安装 · 装好后一点就能切到 PonteX" : "Not installed · ready to switch to PonteX once installed";
+    case "no-model":
+      return agent.install.state === "installed"
+        ? z ? "等模型开通 · 开通后提醒你切换" : "Waiting for models · we'll tell you when you can switch"
+        : z ? "未安装 · 等模型开通" : "Not installed · waiting for models";
+    case "ready":
+      return z ? "可以切到 PonteX 了" : "Ready to switch to PonteX";
     case "broken":
       return z ? "已安装，但无法运行" : "Installed, but won't run";
     case "unreadable":
@@ -829,6 +885,7 @@ export function actionText(t: T, agent: Agent): string {
     case "verify":
       return z ? "验证" : "Verify";
     case "apply":
+      if (agent.status.code === "ready") return t.switchToPontex;
       if (agent.status.code === "drifted" || agent.status.code === "other-key")
         return z ? "重新接入" : "Connect again";
       if (agent.status.code === "failed") return t.retry;
@@ -850,7 +907,7 @@ export function timeText(t: T, at: number | string): string {
 
 export const list = (t: T, names: string[]) => names.join(t.lang === "zh" ? "、" : ", ");
 
-export type Tone = "ok" | "idle" | "warn" | "bad";
+export type Tone = "ok" | "idle" | "ready" | "warn" | "bad";
 
 export function tone(agent: Agent): Tone {
   switch (agent.status.code) {
@@ -865,7 +922,10 @@ export function tone(agent: Agent): Tone {
     case "overridden":
     case "drifted":
     case "other-key":
+    case "no-model":
       return "warn";
+    case "ready":
+      return "ready";
     default:
       return "idle";
   }
@@ -881,9 +941,9 @@ export function outcomeText(t: T, outcome: Outcome): string {
     case "staged":
       return z ? "未改动" : "Left as is";
     case "waiting":
-      return z ? "装好后自动接入" : "Connects once installed";
+      return z ? "装好后一点就能切到 PonteX" : "Ready to switch once installed";
     case "no-model":
-      return z ? "这把 Key 没有可用的模型，未改动" : "This key has no usable model; left as is";
+      return z ? "等模型开通 · 开通后提醒你切换" : "Waiting for models · we'll tell you when you can switch";
     default:
       return reason(t, outcome.error);
   }

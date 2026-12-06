@@ -16,6 +16,10 @@ pub enum Code {
     Broken,
     Unreadable,
     Failed,
+    /// 要用 PonteX，但这把 Key 还没开通它能用的模型。
+    NoModel,
+    /// 配置备好了，点一下就切到 PonteX。
+    Ready,
     Overridden,
     Drifted,
     OtherKey,
@@ -71,7 +75,8 @@ pub fn derive(facts: &Facts<'_>) -> Status {
     let say = |code, detail: Option<String>, action| Status { code, detail, action };
     match facts.install {
         Install::Checking => return say(Code::Checking, None, None),
-        Install::Missing if state.waiting => {
+        Install::Missing if state.no_model => return say(Code::NoModel, None, Some(Action::Install)),
+        Install::Missing if state.wants => {
             return say(Code::Waiting, None, Some(Action::Install))
         }
         Install::Missing => return say(Code::NotInstalled, None, Some(Action::Install)),
@@ -83,8 +88,15 @@ pub fn derive(facts: &Facts<'_>) -> Status {
     if let Route::Unreadable { file } = facts.route {
         return say(Code::Unreadable, Some(file.clone()), Some(Action::ShowDetail));
     }
+    if state.no_model && !facts.route.is_pontex() {
+        return say(Code::NoModel, None, None);
+    }
     if let Some(error) = &state.error {
         return say(Code::Failed, Some(error.clone()), Some(Action::Apply));
+    }
+    // 配置备好了、还没切过去：只说「可以切了」，切不切由用户。
+    if state.wants && !facts.route.is_pontex() && !matches!(facts.route, Route::Added { .. }) {
+        return say(Code::Ready, None, Some(Action::Apply));
     }
     let hint = match facts.route {
         Route::Pontex { key_hint, .. } | Route::Added { key_hint, .. } => key_hint.as_deref(),
@@ -113,10 +125,7 @@ pub fn derive(facts: &Facts<'_>) -> Status {
         ),
         Route::Other { name } => say(Code::Other, Some(name.clone()), None),
         Route::Official | Route::OfficialKey { .. } => {
-            if state.waiting {
-                // 装好了，马上就会接入。
-                say(Code::Checking, None, None)
-            } else if state.target == Some(Target::Pontex) {
+            if state.target == Some(Target::Pontex) {
                 say(Code::Drifted, None, Some(Action::Apply))
             } else {
                 let via = match facts.route {
@@ -196,10 +205,15 @@ mod tests {
 
     #[test]
     fn install_state_comes_first() {
-        let waiting = AgentState { waiting: true, ..AgentState::default() };
-        assert_eq!(ask(Install::Missing, Route::Official, waiting.clone(), vec![]), Code::Waiting);
+        let wants = AgentState { wants: true, ..AgentState::default() };
+        assert_eq!(ask(Install::Missing, Route::Official, wants.clone(), vec![]), Code::Waiting);
         assert_eq!(ask(Install::Missing, pontex(), verify(true, "m"), vec![]), Code::NotInstalled);
-        assert_eq!(ask(installed(), Route::Official, waiting, vec![]), Code::Checking);
+        // 装好了只说「可以切了」，切不切由用户
+        assert_eq!(ask(installed(), Route::Official, wants.clone(), vec![]), Code::Ready);
+        assert_eq!(ask(installed(), Route::Other { name: "x".into() }, wants, vec![]), Code::Ready);
+        let no_model = AgentState { no_model: true, ..AgentState::default() };
+        assert_eq!(ask(installed(), Route::Official, no_model.clone(), vec![]), Code::NoModel);
+        assert_eq!(ask(Install::Missing, Route::Official, no_model, vec![]), Code::NoModel);
     }
 
     #[test]

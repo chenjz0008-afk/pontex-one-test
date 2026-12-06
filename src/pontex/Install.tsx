@@ -3,7 +3,8 @@ import { api, onInstall, type Agent, type AgentId, type Planned, type Progress, 
 import { list, reason, type T } from "./i18n";
 import { AgentIcon, Button, Copyable, Dialog, Notice } from "./ui";
 
-const COMMAND: Partial<Record<AgentId, string>> = {
+/** 装好后在终端里输入的命令。 */
+export const COMMAND: Partial<Record<AgentId, string>> = {
   "claude-code": "claude",
   codex: "codex",
   "gemini-cli": "gemini",
@@ -14,71 +15,39 @@ const COMMAND: Partial<Record<AgentId, string>> = {
 export const cancellable = (p: Progress) => ["queued", "resolving", "downloading"].includes(p.phase);
 export const active = (p: Progress | undefined) => Boolean(p && p.phase !== "done" && p.phase !== "failed");
 
-/** 安装进度。和状态分开走：下载时一秒好几次，不值得每次重画整页。 */
+/** 安装进度。和状态分开走：下载时一秒好几次，不值得每次重画整页。装好之后的那句话在右上角说（App 里）。 */
 function useInstalls() {
   const [all, setAll] = useState<Partial<Record<AgentId, Progress>>>({});
-  const [finished, setFinished] = useState<AgentId[]>([]);
-  // 装好的 Codex 桌面版：单独一句话，带「打开 Codex」。
-  const [app, setApp] = useState(false);
   useEffect(() => {
     let alive = true;
     const put = (p: Progress) => alive && setAll((now) => ({ ...now, [p.agent]: p }));
-    const off = onInstall((p) => {
-      put(p);
-      if (!alive || p.phase !== "done") return;
-      if (p.desktop) setApp(true);
-      else setFinished((now) => [...now.filter((id) => id !== p.agent), p.agent]);
-    });
+    const off = onInstall(put);
     void api.installState().then((list) => list.forEach(put));
     return () => {
       alive = false;
       void off.then((stop) => stop());
     };
   }, []);
-  return {
-    all,
-    finished,
-    app,
-    forget: () => {
-      setFinished([]);
-      setApp(false);
-    },
-  };
+  return all;
 }
 
-/** 首页和接入结果页共用：装、看进度、装好后的一句话。 */
+/** 首页和接入结果页共用：装、看进度。 */
 export function useInstaller(snapshot: Snapshot, t: T) {
-  const { all, finished, app, forget } = useInstalls();
+  const all = useInstalls();
   const [asking, setAsking] = useState<Agent[] | null>(null);
   // 装过一个就说明看过说明、PATH 也加好了，之后点一下直接装。Codex 还没选过桌面版还是命令行，照样先问。
   const familiar = snapshot.agents.some((a) => a.managed);
   const install = (agents: Agent[]) =>
     familiar && !agents.some((a) => a.app_installable) ? void api.install(agents.map((a) => a.id)) : setAsking(agents);
-  const names = finished.filter((id) => COMMAND[id]);
-  const label = (id: AgentId) => snapshot.agents.find((a) => a.id === id)?.label ?? id;
   return {
     progress: all,
     missing: snapshot.agents.filter((a) => a.installable && !active(all[a.id])),
     install,
     dialog: asking && <InstallDialog agents={asking} connected={snapshot.connected} t={t} onClose={() => setAsking(null)} />,
-    notice: (names.length > 0 || app) && (
-      <Notice
-        action={
-          <>
-            {app && <Button kind="primary" onClick={() => void api.open("codex-app")}>{t.openApp}</Button>}
-            <Button kind="quiet" onClick={forget}>{t.dismiss}</Button>
-          </>
-        }
-      >
-        {[app && t.appDone, names.length > 0 && t.installed(list(t, names.map(label)), list(t, names.map((id) => COMMAND[id]!)))]
-          .filter(Boolean)
-          .join(t.lang === "zh" ? "" : " ")}
-      </Notice>
-    ),
   };
 }
 
-/** 装不上时自己动手的那一行。复制了就当是要装：装好自动接入。 */
+/** 装不上时自己动手的那一行。复制了就当是要装：装好后提示可以切到 PonteX。 */
 export function MirrorCommand({ agent, t }: { agent: Agent; t: T }) {
   if (!agent.mirror) return null;
   return <Copyable text={agent.mirror} t={t} onCopy={() => void api.expect(agent.id)} />;
@@ -92,6 +61,7 @@ export function phaseText(t: T, p: Progress): string {
   if (p.phase === "done") return t.done;
   if (p.phase === "queued") return t.phases.queued;
   if (p.phase === "downloading" && p.wait) return t.retryIn(p.wait);
+  if (p.phase === "downloading" && p.kept) return t.downloadedKept;
   const runtime = p.desktop ? t.downloadingRuntime : t.downloadingNode;
   const label = p.phase === "downloading" && p.runtime ? runtime : t.phases[p.phase];
   if (p.phase !== "downloading" || !p.received) return `${label}…`;

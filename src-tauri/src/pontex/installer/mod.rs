@@ -59,6 +59,8 @@ pub struct Progress {
     pub wait: Option<u64>,
     /// 装的是 Codex 桌面版，不是命令行。
     pub desktop: bool,
+    /// 用的是上次已经下好的安装包，没有重新下载。
+    pub kept: bool,
     pub error: Option<String>,
 }
 
@@ -74,6 +76,7 @@ impl Progress {
             runtime: false,
             wait: None,
             desktop: false,
+            kept: false,
             error: None,
         }
     }
@@ -443,6 +446,7 @@ pub fn downloading(id: AgentId, version: &str, runtime: bool, status: download::
         source: (!status.source.is_empty()).then(|| status.source.to_string()),
         runtime,
         wait: status.wait,
+        kept: status.kept,
         ..Progress::new(id, Phase::Downloading)
     }
 }

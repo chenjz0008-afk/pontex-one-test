@@ -401,6 +401,31 @@ pub fn os_version() -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
+/// 桌面上的「Codex」：经资源管理器按应用 ID 打开（商店应用没有能直接指向的 exe），图标取包里的程序。
+#[cfg(target_os = "windows")]
+pub fn shortcut() -> Result<(), String> {
+    let script = format!(
+        r#"$ErrorActionPreference = 'Stop'
+$icon = $null
+$pkg = Get-AppxPackage -Name '{PACKAGE_NAME}' | Select-Object -First 1
+if ($pkg) {{
+  $app = ([xml](Get-Content -LiteralPath (Join-Path $pkg.InstallLocation 'AppxManifest.xml'))).Package.Applications.Application | Select-Object -First 1
+  if ($app) {{ $icon = (Join-Path $pkg.InstallLocation $app.Executable) + ',0' }}
+}}
+$link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Codex.lnk'))
+$link.TargetPath = Join-Path $env:SystemRoot 'explorer.exe'
+$link.Arguments = 'shell:AppsFolder\{FAMILY}!App'
+if ($icon) {{ $link.IconLocation = $icon }}
+$link.Save()"#
+    );
+    let out = powershell(&script).map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(());
+    }
+    log::warn!("[PONTEX] 桌面图标没放上: {}", String::from_utf8_lossy(&out.stderr).trim());
+    Err(super::RUN.into())
+}
+
 pub fn open() -> Result<(), String> {
     std::process::Command::new("explorer.exe")
         .arg(format!(r"shell:AppsFolder\{FAMILY}!App"))

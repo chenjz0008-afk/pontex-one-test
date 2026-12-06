@@ -5,7 +5,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::agents::AgentId;
 use super::consts::api_origin;
+use super::models;
 
 /// 用户的 Key。`Debug` 只显示前缀，不会被日志带出去。
 #[derive(Clone, PartialEq, Eq)]
@@ -75,7 +77,20 @@ pub struct KeyReport {
     /// Gemini 原生入口能调用的模型；`None` 是没查到。
     #[serde(skip)]
     pub gemini: Option<Vec<String>>,
+    /// 这把 Key 现在没有能用模型的 Agent：照常接入，开通后自动接上。
+    pub missing: Vec<AgentId>,
 }
+
+impl KeyReport {
+    /// 给 Agent 选模型用的列表。拿到了就是它；网关说一个模型都没开通，就是空列表（个个都等开通）；
+    /// 没拿到（没有额度）是 `None`，按清单的第一候选写。
+    pub fn list(&self) -> Option<&[ModelInfo]> {
+        (self.listed || self.reason.as_deref() == Some(NO_MODELS)).then_some(self.models.as_slice())
+    }
+}
+
+/// 网关回 200，但一个模型都没有。
+pub const NO_MODELS: &str = "NO_MODELS";
 
 /// 这些 402 说明 Key 是对的，只是现在没有额度。
 const QUOTA: &[&str] = &[
@@ -108,6 +123,7 @@ pub async fn check(key: &Secret) -> KeyReport {
         hint: key.hint(),
         models: Vec::new(),
         gemini: None,
+        missing: Vec::new(),
     };
     let url = format!("{}/v1/models", api_origin());
     let sent = match client_for(&url) {
@@ -142,7 +158,7 @@ pub async fn check(key: &Secret) -> KeyReport {
                 report.listed = !report.models.is_empty();
                 report.usable = true;
                 if !report.listed {
-                    report.reason = Some("NO_MODELS".into());
+                    report.reason = Some(NO_MODELS.into());
                 }
             }
             Err(_) => report.reason = Some("BAD_RESPONSE".into()),
@@ -154,6 +170,12 @@ pub async fn check(key: &Secret) -> KeyReport {
     }
     if report.listed {
         report.gemini = gemini_models(key).await;
+    }
+    if report.usable {
+        report.missing = AgentId::ALL
+            .into_iter()
+            .filter(|id| models::resolve(*id, report.list(), report.gemini.as_deref(), None).is_none())
+            .collect();
     }
     report
 }

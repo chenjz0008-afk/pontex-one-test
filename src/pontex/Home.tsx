@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type Agent, type AgentId, type Outcome, type Progress, type Snapshot, type Target } from "./api";
 import { actionText, reason, statusText, timeText, tone, type T } from "./i18n";
 import { active, Bar, cancellable, MirrorCommand, phaseText, useInstaller } from "./Install";
-import { OpenButton, opensIn } from "./Launch";
+import { isWindows, OpenButton, opensIn } from "./Launch";
 import { AgentIcon, Button, Dialog, Notice, useToast } from "./ui";
 
 export function Home({ snapshot, t }: { snapshot: Snapshot; t: T }) {
@@ -10,7 +10,7 @@ export function Home({ snapshot, t }: { snapshot: Snapshot; t: T }) {
   const [busy, setBusy] = useState<AgentId | null>(null);
   const [message, setMessage] = useState<{ bad: boolean; text: string } | null>(null);
   const [asking, setAsking] = useState<{ agent: Agent; what: "remove" | "restore" } | null>(null);
-  const { progress, missing, install, dialog, notice } = useInstaller(snapshot, t);
+  const { progress, missing, install, dialog } = useInstaller(snapshot, t);
   const toast = useToast();
   const installed = snapshot.agents.filter((a) => a.install.state === "installed");
   const using = installed.filter((a) => a.current === "pontex");
@@ -76,7 +76,6 @@ export function Home({ snapshot, t }: { snapshot: Snapshot; t: T }) {
           {t.coexist}
         </Notice>
       )}
-      {notice}
       {message && (
         <Notice
           tone={message.bad ? "bad" : "info"}
@@ -102,6 +101,15 @@ export function Home({ snapshot, t }: { snapshot: Snapshot; t: T }) {
             connected={snapshot.connected}
             onInstall={() => install([agent])}
             ask={(what) => setAsking({ agent, what })}
+            hint={agent.id === "codex" && Boolean(agent.app) && snapshot.prefs.codex_app_hint}
+            onHint={(desktop) => {
+              void api.setPrefs({ ...snapshot.prefs, codex_app_hint: false });
+              if (desktop)
+                api.open("codex-shortcut").then(
+                  () => toast({ text: t.desktopIconDone }),
+                  (cause) => toast({ bad: true, text: reason(t, String(cause)) }),
+                );
+            }}
           />
         ))}
       </ul>
@@ -146,6 +154,10 @@ function Row(props: {
   ask: (what: "remove" | "restore") => void;
   pick: (target: Target) => void;
   firstTime: boolean;
+  /** Codex 桌面版刚装好：下面提醒一次以后从哪里打开。 */
+  hint: boolean;
+  /** 收起提醒；`true` 是顺便在桌面放个图标。 */
+  onHint: (desktop: boolean) => void;
 }) {
   const { agent, t, act, progress } = props;
   const busy = active(progress);
@@ -160,7 +172,8 @@ function Row(props: {
       case "verify":
         return act(() => api.verify(agent.id));
       case "apply":
-        return act(() => api.switch(agent.id, "pontex"));
+        // 和点分段里的「PonteX」一样：切完说一声要重开才生效，能撤销。
+        return props.pick("pontex");
       case "open-app":
         return act(() => api.open("workbuddy"));
       case "show-detail":
@@ -200,7 +213,7 @@ function Row(props: {
             <Button kind="plain" onClick={() => void api.install([agent.id])}>{t.upgrade(agent.update)}</Button>
           )}
           {!busy && label && (
-            <Button kind="quiet" busy={props.busy} disabled={props.locked} onClick={run}>{label}</Button>
+            <Button kind={agent.status.code === "ready" ? "primary" : "quiet"} busy={props.busy} disabled={props.locked} onClick={run}>{label}</Button>
           )}
           {installed && agent.switchable && (
             <Segment agent={agent} t={t} connected={props.connected} disabled={props.locked} onPick={props.pick} />
@@ -211,14 +224,22 @@ function Row(props: {
           {!busy && opens && <OpenButton agent={agent} t={t} firstTime={props.firstTime} disabled={props.locked} />}
         </div>
       </div>
+      {props.hint && (
+        <div className="row-hint">
+          <p>{t.codexHint(isWindows)}</p>
+          {isWindows && <Button onClick={() => props.onHint(true)}>{t.desktopIcon}</Button>}
+          <Button kind="quiet" onClick={() => props.onHint(false)}>{t.gotIt}</Button>
+        </div>
+      )}
       {props.open && <Detail agent={agent} t={t} locked={props.locked || busy} act={act} ask={props.ask} />}
     </li>
   );
 }
 
 function Segment({ agent, t, connected, disabled, onPick }: { agent: Agent; t: T; connected: boolean; disabled: boolean; onPick: (target: Target) => void }) {
+  const waiting = agent.status.code === "no-model";
   const options: { target: Target; label: string; off?: boolean; hint?: string }[] = [
-    { target: "pontex", label: "PonteX", off: !connected },
+    { target: "pontex", label: "PonteX", off: !connected || waiting, hint: waiting ? t.noModelHint : undefined },
     { target: "native", label: t.native },
   ];
   // 域名放在悬停里：按钮上写太长，也没人记得住。

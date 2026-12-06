@@ -62,7 +62,7 @@ export function OpenButton({ agent, t, firstTime, disabled }: { agent: Agent; t:
     setBusy(true);
     try {
       await api.launch(agent.id, path);
-      toast({ text: t.launched(agent.label, base(path)), sub: t.launchedSub });
+      toast({ text: t.launched(agent.label, base(path)), sub: t.launchedSub(isWindows) });
     } catch (cause) {
       toast({ bad: true, text: reason(t, String(cause)) });
     } finally {

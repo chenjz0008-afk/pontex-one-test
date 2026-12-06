@@ -23,6 +23,8 @@ export type StatusCode =
   | "broken"
   | "unreadable"
   | "failed"
+  | "no-model"
+  | "ready"
   | "overridden"
   | "drifted"
   | "other-key"
@@ -77,7 +79,6 @@ export interface Agent {
   options: string[];
   overrides: Override[];
   verify: Verify | null;
-  waiting: boolean;
   connected: boolean;
   installable: boolean;
   mirror: string | null;
@@ -113,6 +114,8 @@ export interface Progress {
   wait: number | null;
   /** 装的是 Codex 桌面版。 */
   desktop: boolean;
+  /** 用的是上次已经下好的安装包，没有重新下载。 */
+  kept: boolean;
   error: string | null;
 }
 
@@ -163,6 +166,10 @@ export interface Prefs {
   update_prompted: [string, number] | null;
   /** 上次打开时的版本：变了就提示「已更新到 …」。 */
   last_version: string | null;
+  /** 外观：light、dark；空 = 跟随系统。 */
+  theme: "light" | "dark" | null;
+  /** 刚装好 Codex 桌面版：在那一行下面提醒一次以后从哪里打开。 */
+  codex_app_hint: boolean;
 }
 
 /** PonteX One 自己的更新。 */
@@ -243,6 +250,8 @@ export interface KeyReport {
   request_id: string | null;
   rotated_until: string | null;
   hint: string;
+  /** 这把 Key 现在没有能用模型的 Agent。 */
+  missing: AgentId[];
 }
 
 export interface Outcome {

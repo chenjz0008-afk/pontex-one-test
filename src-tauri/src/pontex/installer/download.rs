@@ -6,7 +6,8 @@
 //! - 下完的片、以及没下完的片已经收到多少，都记在 `<文件>.part.json`：断网、退出、重启都从断点接着下，
 //!   一条连接中途被掐断，这一片收到的部分也不丢；
 //! - 一轮下不完，隔 30 秒 / 2 分钟 / 5 分钟再来一轮，每轮重新探源，不认死一个源；
-//! - 哈希不对：不知道是哪个源坏的，就一个源一个源单独下，坏的那个排除掉。
+//! - 哈希不对：不知道是哪个源坏的，就一个源一个源单独下，坏的那个排除掉；
+//! - 上次已经下完、校验过的（后面安装那一步失败了）：直接用，不重下。
 //!
 //! 内容由调用方给的哈希（或者装之后的系统签名）把关，所以源本身不需要可信。
 
@@ -52,6 +53,8 @@ pub struct Status<'a> {
     pub total: Option<u64>,
     pub source: &'a str,
     pub wait: Option<u64>,
+    /// 用的是上次已经下好的，没有重新下载。
+    pub kept: bool,
 }
 
 pub type Report<'a> = dyn Fn(Status<'_>) + Send + Sync + 'a;
@@ -73,6 +76,10 @@ pub async fn fetch(
     if size.is_some_and(|s| s > MAX_BYTES) {
         return Err(DownloadError::TooLarge);
     }
+    if let Some(len) = kept(dest, size, &expect) {
+        report(Status { received: len, total: Some(len), source: "", wait: None, kept: true });
+        return Ok(());
+    }
     let part = with_suffix(dest, ".part");
     let shown = AtomicU64::new(0);
     // 哈希对不上之后：只用一个源，且不用已经证明坏了的源。
@@ -81,7 +88,7 @@ pub async fn fetch(
     let mut round = 0;
     while round < ROUNDS.len() {
         if ROUNDS[round] > 0 {
-            report(Status { received: shown.load(Ordering::Relaxed), total: size, source: "", wait: Some(ROUNDS[round]) });
+            report(Status { received: shown.load(Ordering::Relaxed), total: size, source: "", wait: Some(ROUNDS[round]), kept: false });
             pause(Duration::from_secs(ROUNDS[round]), cancel).await?;
         }
         let allowed: Vec<String> = urls.iter().filter(|u| !banned.contains(*u)).cloned().collect();
@@ -129,6 +136,16 @@ pub async fn fetch(
         return Err(DownloadError::Checksum);
     }
     Err(DownloadError::Offline)
+}
+
+/// 上次下完、校验过的文件还在：返回它的大小。大小对不上就不算（省得算一遍大文件的哈希）。
+fn kept(dest: &Path, size: Option<u64>, expect: &Expect<'_>) -> Option<u64> {
+    let len = std::fs::metadata(dest).ok().filter(|m| m.is_file())?.len();
+    if size.is_some_and(|want| want != len) || !matches(dest, expect) {
+        let _ = std::fs::remove_file(dest);
+        return None;
+    }
+    Some(len)
 }
 
 /// 删掉没下完的东西。
@@ -374,7 +391,7 @@ impl<'a> Swarm<'a> {
                 .map(|s| s.host.clone())
                 .unwrap_or_default()
         };
-        (self.report)(Status { received, total: Some(self.total), source: &source, wait: None });
+        (self.report)(Status { received, total: Some(self.total), source: &source, wait: None, kept: false });
     }
 
     async fn worker(&self) -> Result<(), DownloadError> {
@@ -631,7 +648,7 @@ async fn single(
                 if told.elapsed() >= Duration::from_millis(200) {
                     told = Instant::now();
                     let shown_now = shown.fetch_max(received, Ordering::Relaxed).max(received);
-                    report(Status { received: shown_now, total: Some(total), source: &source.host, wait: None });
+                    report(Status { received: shown_now, total: Some(total), source: &source.host, wait: None, kept: false });
                 }
             }
             Ok(Ok(None)) => break,

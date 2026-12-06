@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { api, type AgentId, type KeyReport, type Outcome, type Snapshot } from "./api";
-import { outcomeText, reason, timeText, type T } from "./i18n";
+import { list, outcomeText, reason, statusText, timeText, type T } from "./i18n";
 import { active, Bar, cancellable, phaseText, useInstaller } from "./Install";
 import { AgentIcon, Button, Notice } from "./ui";
 
@@ -15,7 +15,7 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const { progress, missing, install, dialog, notice } = useInstaller(snapshot, t);
+  const { progress, missing, install, dialog } = useInstaller(snapshot, t);
   // 默认全部接入；原来的配置会留底，随时切得回去。读不懂的不动。
   const [picked, setPicked] = useState<Set<AgentId>>(
     () =>
@@ -103,7 +103,7 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
       <section>
         <h1>{t.planTitle}</h1>
         <p className="lead">{t.planLead}</p>
-        {!step.report.listed && <Notice tone="warn">{t.quotaNotice}</Notice>}
+        <ModelsNotice report={step.report} snapshot={snapshot} t={t} />
         {step.report.rotated_until && (
           <Notice tone="warn">{t.rotatedNotice(timeText(t, step.report.rotated_until))}</Notice>
         )}
@@ -127,7 +127,10 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
                   />
                   <AgentIcon id={agent.id} />
                   <span className="agent-text">
-                    <strong>{agent.label}</strong>
+                    <strong>
+                      {agent.label}
+                      {step.report.missing.includes(agent.id) && <span className="tag wait">{t.waitModel}</span>}
+                    </strong>
                     <small>{nowText(t, agent, picked.has(agent.id))}</small>
                   </span>
                 </label>
@@ -153,19 +156,18 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
         <h1>{t.resultTitle}</h1>
         {missing.length > 1 && <Button kind="plain" onClick={() => install(missing)}>{t.installAll(missing.length)}</Button>}
       </div>
-      {notice}
       <ul className="list">
         {step.outcomes.map((outcome) => {
           const agent = snapshot.agents.find((a) => a.id === outcome.agent)!;
           const now = progress[agent.id];
           const busy = active(now);
           const failed = now?.phase === "failed" && agent.installable;
-          // 在这一页装好、接好的，直接改成结果。
-          const late = outcome.result === "waiting" && agent.install.state === "installed";
+          // 在这一页装好的、模型开通了的：显示它现在的状态（多半是「可以切到 PonteX 了」）。
+          const late = ["waiting", "no-model"].includes(outcome.result) && ["ready", "written", "verified", "failed"].includes(agent.status.code);
+          const ready = agent.status.code === "ready";
           const text =
             now && (busy || failed) ? phaseText(t, now)
-            : late && agent.current === "pontex" ? outcomeText(t, { ...outcome, result: "applied" })
-            : late && agent.status.code === "failed" ? reason(t, agent.status.detail)
+            : late ? statusText(t, agent)
             : outcomeText(t, outcome);
           const bad = Boolean(outcome.error) || (failed && now?.error !== "INSTALL_CANCELLED") || (late && agent.status.code === "failed");
           return (
@@ -179,6 +181,7 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
               <span className="agent-actions">
                 {now && busy && cancellable(now) && <Button kind="quiet" onClick={() => void api.installCancel(agent.id)}>{t.cancel}</Button>}
                 {!busy && agent.installable && <Button kind="plain" onClick={() => install([agent])}>{failed ? t.retry : t.install}</Button>}
+                {!busy && ready && <Button kind="primary" onClick={() => void api.switch(agent.id, "pontex")}>{t.switchToPontex}</Button>}
                 {agent.id === "workbuddy" && agent.install.state === "missing" && (
                   <Button kind="quiet" onClick={() => void api.open("install", agent.id)}>{t.officialSite}</Button>
                 )}
@@ -194,6 +197,19 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
         <Button kind="primary" autoFocus onClick={onDone}>{t.done}</Button>
       </div>
     </section>
+  );
+}
+
+/** 这把 Key 的额度、模型：没额度照常配置；哪几个 Agent 还没开通模型，照常接入、照常装，开通后提醒切换。 */
+function ModelsNotice({ report, snapshot, t }: { report: KeyReport; snapshot: Snapshot; t: T }) {
+  const names = snapshot.agents.filter((a) => report.missing.includes(a.id)).map((a) => a.label);
+  if (!report.listed && report.reason !== "NO_MODELS") return <Notice tone="warn">{t.quotaNotice}</Notice>;
+  if (!names.length) return null;
+  const all = report.reason === "NO_MODELS" || names.length === snapshot.agents.length;
+  return (
+    <Notice action={<Button kind="quiet" onClick={() => void api.open("console")}>{t.openModels} ↗</Button>}>
+      {all ? t.modelsNone : t.modelsMissing(list(t, names))}
+    </Notice>
   );
 }
 

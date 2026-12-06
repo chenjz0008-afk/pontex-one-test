@@ -324,10 +324,10 @@ impl Installer {
             &|status| notify(Progress { desktop: true, ..super::downloading(id, &asset.version, false, status) }),
         )
         .await?;
-        let result = self.install_file(kind, &asset, &file, notify).await;
-        // 装好了就删包；没装好也删：包已经验过，下次几分钟就能重下，不值得占着几百 MB。
+        // 装好了才删包。没装好（Windows 的确认框点了「否」、网断了）留着：再点安装直接从这一步开始，
+        // 不用再下几百 MB。一周没用的由 `Layout::sweep` 清掉。
+        self.install_file(kind, &asset, &file, notify).await?;
         let _ = std::fs::remove_file(&file);
-        result?;
         say(Phase::Done, &asset.version);
         Ok(asset.version)
     }
@@ -355,8 +355,11 @@ impl Installer {
                 None => None,
             };
             say(Phase::Authorizing);
-            let (msix, sha) = (file.to_path_buf(), asset.sha256.clone());
-            super::blocking(move || super::desktop_win::elevate(runtime.as_deref(), Some((msix.as_path(), sha.as_str())))).await??;
+            let (msix, sha, redist) = (file.to_path_buf(), asset.sha256.clone(), runtime.clone());
+            super::blocking(move || super::desktop_win::elevate(redist.as_deref(), Some((msix.as_path(), sha.as_str())))).await??;
+            if let Some(runtime) = runtime {
+                let _ = std::fs::remove_file(runtime);
+            }
             say(Phase::Activating);
             super::blocking(super::desktop_win::confirm).await??;
             return Ok(());
@@ -399,6 +402,14 @@ fn os_version() -> Option<String> {
     return super::desktop_win::os_version();
     #[allow(unreachable_code)]
     None
+}
+
+/// 在桌面放一个打开桌面版的图标（Windows：商店方式装的应用只进开始菜单）。
+pub fn shortcut() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    return super::desktop_win::shortcut();
+    #[allow(unreachable_code)]
+    Err(UNSUPPORTED.into())
 }
 
 /// 打开装好的桌面版。

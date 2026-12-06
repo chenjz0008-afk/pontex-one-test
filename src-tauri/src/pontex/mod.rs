@@ -9,6 +9,7 @@ mod baseline;
 mod diagnose;
 pub mod consts;
 pub mod core;
+mod detect;
 mod installer;
 mod key;
 mod links;

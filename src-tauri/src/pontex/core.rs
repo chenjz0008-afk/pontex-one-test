@@ -2,15 +2,17 @@
 //!
 //! 写之前的固定顺序：读现场 → 该留底就留底 → **先把留底记录落盘** → 才调上游引擎写文件。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::agents::{self, AgentId, Install};
 use super::baseline;
+use super::detect::{self, Entry};
 use super::consts::{NATIVE_ID, PREVIOUS_ID, PROVIDER_ID};
 use super::key::{KeyReport, Secret};
 use super::live::{self, Route};
@@ -27,6 +29,12 @@ pub struct Core {
     installs: RwLock<HashMap<AgentId, Install>>,
     overrides: RwLock<HashMap<AgentId, Vec<Override>>>,
     updates: Mutex<BTreeMap<AgentId, String>>,
+    /// 上次的检测结果和指纹（存在本机，打开就能显示）。
+    seen: Mutex<detect::Cache>,
+    /// 正在真的检测的：同一个 Agent 同一时间只跑一次。
+    probing: Mutex<BTreeSet<AgentId>>,
+    /// 读登录 shell 的 PATH 一次只读一个。
+    shell_fetch: Mutex<()>,
     /// 连接、切换、断开一次只做一个。
     pub op: tokio::sync::Mutex<()>,
 }
@@ -64,7 +72,6 @@ pub struct AgentView {
     pub options: Vec<String>,
     pub overrides: Vec<Override>,
     pub verify: Option<Verify>,
-    pub waiting: bool,
     pub connected: bool,
     /// 没装、而且我们能装。
     pub installable: bool,
@@ -102,12 +109,19 @@ pub struct Choice {
 
 impl Core {
     pub fn new(engine: Engine) -> Self {
+        // 先摆上上次的结果：界面一打开就是它，后台再核对。
+        let seen = detect::load();
+        let installs = seen.agents.iter().map(|(id, e)| (*id, e.install.clone())).collect();
+        let overrides = seen.agents.iter().map(|(id, e)| (*id, e.overrides.clone())).collect();
         Self {
             engine,
             store: Mutex::new(Store::load()),
-            installs: RwLock::default(),
-            overrides: RwLock::default(),
+            installs: RwLock::new(installs),
+            overrides: RwLock::new(overrides),
             updates: Mutex::default(),
+            seen: Mutex::new(seen),
+            probing: Mutex::default(),
+            shell_fetch: Mutex::default(),
             op: tokio::sync::Mutex::new(()),
         }
     }
@@ -203,22 +217,126 @@ impl Core {
         !self.locked().autostart_set && self.edit(|store| store.autostart_set = true).is_ok()
     }
 
-    /// 会启动子进程，只在后台线程调用。返回有没有变化。
-    pub fn detect_all(&self) -> bool {
-        let found: Vec<(AgentId, Install, Vec<Override>)> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = AgentId::ALL
-                .into_iter()
-                .map(|id| scope.spawn(move || (id, agents::detect(id), overrides::scan(id))))
-                .collect();
-            jobs.into_iter().filter_map(|job| job.join().ok()).collect()
-        });
-        let mut changed = false;
-        for (id, install, list) in found {
-            changed |= self.set_install(id, install);
-            let mut all = self.overrides.write().unwrap_or_else(|e| e.into_inner());
-            changed |= all.insert(id, list.clone()).as_ref() != Some(&list);
+    fn seen(&self) -> MutexGuard<'_, detect::Cache> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 登录 shell 的 PATH：存过就用存过的；从来没有就现读一次。会启动 shell，只在后台线程调用。
+    pub fn shell_path(&self) -> Option<String> {
+        if !cfg!(unix) {
+            return None;
+        }
+        if let Some(path) = self.seen().shell_path.clone() {
+            return Some(path);
+        }
+        let _one = self.shell_fetch.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(path) = self.seen().shell_path.clone() {
+            return Some(path);
+        }
+        let found = detect::login_path()?;
+        let mut seen = self.seen();
+        seen.shell_path = Some(found.clone());
+        detect::save(&seen);
+        Some(found)
+    }
+
+    /// 重新读一次登录 shell 的 PATH。和存过的不一样（用户改了 .zshrc、装了 nvm）返回 true。
+    /// 会启动 shell，只在后台线程调用。
+    pub fn refresh_shell_path(&self) -> bool {
+        if !cfg!(unix) {
+            return false;
+        }
+        let _one = self.shell_fetch.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(found) = detect::login_path() else { return false };
+        let mut seen = self.seen();
+        let before = seen.shell_path.replace(found.clone());
+        if before.as_deref() == Some(found.as_str()) {
+            return false;
+        }
+        detect::save(&seen);
+        before.is_some()
+    }
+
+    /// 检测全部 Agent，每个一条线程、各自完成，结果一变就调 `changed`（刷新界面）。
+    /// 指纹没变的沿用上次的结果，不启动任何进程；`force` 里的不看指纹。
+    /// 最多等 `wait`：卡住的那个留在后台继续，结果出来照样会调 `changed`。
+    pub fn detect_each(
+        self: &Arc<Self>,
+        force: &[AgentId],
+        wait: Duration,
+        changed: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        let started = Instant::now();
+        let (done, finished) = std::sync::mpsc::channel();
+        for id in AgentId::ALL {
+            let (core, changed, done, force) = (self.clone(), changed.clone(), done.clone(), force.contains(&id));
+            std::thread::spawn(move || {
+                if core.detect_one(id, force) {
+                    changed();
+                }
+                let _ = done.send(id);
+            });
+        }
+        drop(done);
+        let deadline = started + wait;
+        let mut left: BTreeSet<AgentId> = AgentId::ALL.into_iter().collect();
+        while !left.is_empty() {
+            match finished.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(id) => {
+                    left.remove(&id);
+                }
+                Err(_) => break,
+            }
+        }
+        if !left.is_empty() {
+            let names: Vec<&str> = left.iter().map(|id| id.key()).collect();
+            log::warn!("[PONTEX] 检测 {} 超过 {} 秒，先不等它，结果出来再刷新", names.join("、"), wait.as_secs());
+        }
+        log::info!("[PONTEX] 检测一轮：{} ms", started.elapsed().as_millis());
+    }
+
+    /// 一个 Agent。返回界面要不要刷新。会启动子进程，只在后台线程调用。
+    fn detect_one(&self, id: AgentId, force: bool) -> bool {
+        let started = Instant::now();
+        let found = overrides::scan(id);
+        let mut changed = self.set_overrides(id, found.clone());
+        // WorkBuddy 只看文件和注册表，本来就快，不需要指纹。
+        let cheap = id == AgentId::Workbuddy;
+        let stamp = if cheap { String::new() } else { detect::stamp(id, self.shell_path().as_deref()) };
+        let kept = self.seen().agents.get(&id).cloned();
+        if let Some(kept) = kept.as_ref().filter(|k| !force && !cheap && k.still(&stamp, detect::now())) {
+            if kept.overrides != found {
+                self.remember(id, Entry { overrides: found, ..kept.clone() });
+            }
+            return changed;
+        }
+        if !self.probing.lock().unwrap_or_else(|e| e.into_inner()).insert(id) {
+            return changed;
+        }
+        let install = agents::detect(id);
+        self.probing.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        changed |= self.set_install(id, install.clone());
+        let at = if cheap { 0 } else { detect::now() };
+        self.remember(id, Entry { install: install.clone(), overrides: found, stamp, at });
+        if !cheap {
+            log::info!("[PONTEX] 检测 {}：{install:?}，{} ms", id.key(), started.elapsed().as_millis());
         }
         changed
+    }
+
+    /// 记下这次的结果；和存着的一样就不写盘。
+    fn remember(&self, id: AgentId, entry: Entry) {
+        let mut seen = self.seen();
+        if seen.agents.get(&id) == Some(&entry) {
+            return;
+        }
+        seen.agents.insert(id, entry);
+        detect::save(&seen);
+    }
+
+    fn set_overrides(&self, id: AgentId, list: Vec<Override>) -> bool {
+        let mut all = self.overrides.write().unwrap_or_else(|e| e.into_inner());
+        all.insert(id, list.clone()).as_ref() != Some(&list)
     }
 
     pub fn set_install(&self, id: AgentId, install: Install) -> bool {
@@ -306,7 +424,6 @@ impl Core {
             options,
             overrides: found,
             verify: state.verify,
-            waiting: state.waiting,
             connected: self.engine.row_exists(id, PROVIDER_ID),
             installable: install == Install::Missing && super::installer::supported(id),
             mirror: super::installer::spec::spec(id).map(|s| s.mirror_command()),
@@ -393,7 +510,7 @@ impl Core {
             agent.applied = applied;
             agent.target = target;
             agent.error = None;
-            agent.waiting = false;
+            agent.wants = false;
         })
     }
 
@@ -421,6 +538,10 @@ impl Core {
     fn write_pontex(&self, id: AgentId) -> Result<Option<usize>, String> {
         if !self.install(id).usable() {
             return Err("NOT_INSTALLED".into());
+        }
+        // 行里备着的只是清单上的候选模型，这把 Key 用不了：开通之前不切过去。
+        if self.store().agent(id).no_model {
+            return Err("NO_MODEL".into());
         }
         if !self.engine.row_exists(id, PROVIDER_ID) {
             self.restage(id)?;
@@ -487,7 +608,7 @@ impl Core {
                 return AgentId::ALL.map(|id| Outcome::failed(id, error.clone())).to_vec();
             }
         }
-        let list = report.listed.then_some(report.models.as_slice());
+        let list = report.list();
         let mut outcomes = Vec::new();
         for id in AgentId::ALL {
             let wanted = choices.iter().any(|c| c.agent == id && c.apply);
@@ -495,9 +616,12 @@ impl Core {
             let Some(resolved) =
                 models::resolve(id, list, report.gemini.as_deref(), state.model.as_deref())
             else {
-                outcomes.push(Outcome::new(id, "no-model"));
+                outcomes.push(self.wait_for_model(id, key, wanted));
                 continue;
             };
+            if state.no_model {
+                let _ = self.edit(|store| store.agent_mut(id).no_model = false);
+            }
             if let Err(error) = self.stage(id, key, &resolved) {
                 outcomes.push(self.finish(id, "stage", Err(error)));
                 continue;
@@ -510,13 +634,14 @@ impl Core {
                 let _ = self.edit(|store| {
                     let agent = store.agent_mut(id);
                     // 换 Key 时不带勾选：原来在等的继续等。
-                    agent.waiting = !usable && (wanted || agent.waiting);
+                    agent.wants = !usable && (wanted || agent.wants);
                     agent.error = None;
                 });
                 Outcome::new(id, if usable { "staged" } else { "waiting" })
             });
         }
-        if outcomes.iter().any(|o| matches!(o.result, "applied" | "staged" | "waiting")) {
+        let kept = outcomes.iter().any(|o| matches!(o.result, "applied" | "staged" | "waiting" | "no-model"));
+        if kept && self.stored_key().is_some() {
             let hint = key.hint();
             let _ = self.edit(|store| {
                 store.key_hint = Some(hint);
@@ -524,6 +649,64 @@ impl Core {
             });
         }
         outcomes
+    }
+
+    /// 这把 Key 现在没有它能用的模型：照常接入，开通后自动接上。Key 先备在行里（清单上有候选的
+    /// Agent 才备得了），所以哪怕个个都没模型，Key 也留得住；正在走 PonteX 的先不动。
+    fn wait_for_model(&self, id: AgentId, key: &Secret, wanted: bool) -> Outcome {
+        let state = self.store().agent(id);
+        if let Some(fallback) = models::resolve(id, None, None, state.model.as_deref()) {
+            if let Err(error) = self.stage(id, key, &fallback) {
+                return self.finish(id, "stage", Err(error));
+            }
+        }
+        let in_use = live::read(id).is_pontex();
+        let _ = self.edit(|store| {
+            let agent = store.agent_mut(id);
+            agent.no_model = wanted || in_use || agent.no_model;
+            agent.wants = false;
+            agent.error = None;
+        });
+        Outcome::new(id, "no-model")
+    }
+
+    /// 有 Agent 在等模型开通。
+    pub fn waiting_for_models(&self) -> bool {
+        self.locked().agents.values().any(|agent| agent.no_model)
+    }
+
+    /// 这把 Key 现在有模型了：等着的把配置备好，变成「可以切到 PonteX」。只提示，不替用户切。
+    /// `report` 是用已连接的 Key 查的。返回备好了的 Agent。
+    pub fn models_arrived(&self, report: &KeyReport) -> Vec<AgentId> {
+        let (Some(key), Some(list)) = (self.stored_key(), report.list().filter(|_| report.listed)) else {
+            return Vec::new();
+        };
+        let saved = self.edit(|store| {
+            store.models = report.models.clone();
+            store.gemini = report.gemini.clone();
+        });
+        if saved.is_err() {
+            return Vec::new();
+        }
+        let mut ready = Vec::new();
+        for id in AgentId::ALL.into_iter().filter(|id| self.store().agent(*id).no_model) {
+            let chosen = self.store().agent(id).model;
+            let Some(resolved) = models::resolve(id, Some(list), report.gemini.as_deref(), chosen.as_deref()) else {
+                continue;
+            };
+            if let Err(error) = self.stage(id, &key, &resolved) {
+                log::warn!("[PONTEX] 模型开通了，但备不好 {} 的配置: {error}", id.key());
+                continue;
+            }
+            let _ = self.edit(|store| {
+                let agent = store.agent_mut(id);
+                agent.no_model = false;
+                agent.wants = true;
+                agent.error = None;
+            });
+            ready.push(id);
+        }
+        ready
     }
 
     pub fn switch(&self, id: AgentId, target: Target) -> Outcome {
@@ -558,30 +741,15 @@ impl Core {
         self.finish(id, "applied", done)
     }
 
-    /// 记下「装好就接入」：连接时勾选的，或在这里点了安装的。
+    /// 记下「要用 PonteX」：在这里点了安装的。装好后提示可以切，不替用户切。
+    /// 等模型开通的不用记：模型一到就会备好。
     pub fn expect(&self, id: AgentId) {
-        if self.locked().key_hint.is_none() {
+        if self.locked().key_hint.is_none() || self.store().agent(id).no_model {
             return;
         }
-        if let Err(error) = self.edit(|store| store.agent_mut(id).waiting = true) {
-            log::warn!("[PONTEX] 记录待接入失败: {error}");
+        if let Err(error) = self.edit(|store| store.agent_mut(id).wants = true) {
+            log::warn!("[PONTEX] 记录「要用 PonteX」失败: {error}");
         }
-    }
-
-    /// 装好就接入，原来的配置先留底。只自动做一次：之后用户切到哪里、失败不失败，都不再替他动。
-    pub fn apply_waiting(&self) -> Vec<Outcome> {
-        let store = self.store();
-        AgentId::ALL
-            .into_iter()
-            .filter(|id| store.agent(*id).waiting && self.install(*id).usable())
-            .map(|id| {
-                let outcome = self.finish(id, "applied", self.write_pontex(id));
-                if outcome.error.is_some() {
-                    let _ = self.edit(|store| store.agent_mut(id).waiting = false);
-                }
-                outcome
-            })
-            .collect()
     }
 
     /// 现在要验证的：走 PonteX、用的是已连接的 Key。
@@ -656,7 +824,8 @@ impl Core {
         self.edit(|store| {
             let agent = store.agent_mut(id);
             agent.verify = None;
-            agent.waiting = false;
+            agent.wants = false;
+            agent.no_model = false;
             agent.error = None;
             agent.target = None;
         })

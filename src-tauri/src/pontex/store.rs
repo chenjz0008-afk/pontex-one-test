@@ -58,8 +58,12 @@ pub struct AgentState {
     pub verify: Option<Verify>,
     /// 用户选的主模型。
     pub model: Option<String>,
-    /// 连接时还没装、配置已备好，等装好后应用。
-    pub waiting: bool,
+    /// 用户要用 PonteX，配置已经备好：还没装的等装好，装好了等用户点「切到 PonteX」。
+    /// 准备好了只提示，不替用户切。旧版本里叫 `waiting`。
+    #[serde(alias = "waiting")]
+    pub wants: bool,
+    /// 要用 PonteX，但这把 Key 现在没有它能用的模型：开通后备好配置、变成 `wants`。
+    pub no_model: bool,
     /// 最近一次失败，成功后清掉。
     pub error: Option<String>,
 }
@@ -104,6 +108,10 @@ pub struct Prefs {
     pub update_prompted: Option<(String, i64)>,
     /// 上次打开时的版本：变了就提示「已更新到 …」。
     pub last_version: Option<String>,
+    /// 外观：`light`、`dark`；没设就跟随系统。
+    pub theme: Option<String>,
+    /// 刚由我们装好 Codex 桌面版：在那一行下面提醒一次以后从哪里打开。
+    pub codex_app_hint: bool,
 }
 
 impl Default for Prefs {
@@ -120,6 +128,8 @@ impl Default for Prefs {
             auto_update: true,
             update_prompted: None,
             last_version: None,
+            theme: None,
+            codex_app_hint: false,
         }
     }
 }

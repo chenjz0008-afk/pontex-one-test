@@ -58,7 +58,14 @@ export function Brand(_: { t: T }) {
   );
 }
 
-// ---------- 底部提示条 ----------
+// ---------- 提示 ----------
+
+export interface ToastAction {
+  label: string;
+  run: () => void | Promise<unknown>;
+  /** 次要的那个（稍后、移除）：灰字。 */
+  quiet?: boolean;
+}
 
 export interface ToastMessage {
   text: string;
@@ -66,39 +73,99 @@ export interface ToastMessage {
   sub?: string;
   bad?: boolean;
   undo?: () => void | Promise<unknown>;
+  actions?: ToastAction[];
 }
 
-const ToastContext = createContext<(message: ToastMessage | null) => void>(() => undefined);
+const ToastContext = createContext<(message: ToastMessage) => void>(() => undefined);
 export const useToast = () => useContext(ToastContext);
 
-/** 全窗口一条：新的顶掉旧的。能撤销的多留一会儿，出错的留到点掉。 */
+/** 同时最多几条：新的在上，再多就把最旧的挤掉。 */
+const STACK = 3;
+
+/** 右上角、顶栏下面，正对着窗口的关闭按钮。出错的留到点掉；成功的几秒后自己收起，鼠标停在上面不计时。 */
 export function ToastProvider({ t, children }: { t: T; children: ReactNode }) {
-  const [message, setMessage] = useState<ToastMessage | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
-  const show = useCallback((next: ToastMessage | null) => {
-    clearTimeout(timer.current);
-    setMessage(next);
-    if (next && !next.bad) timer.current = setTimeout(() => setMessage(null), next.undo ? 6500 : next.sub ? 4500 : 2600);
+  const [items, setItems] = useState<(ToastMessage & { id: number; leaving?: boolean })[]>([]);
+  const seq = useRef(0);
+  const close = useCallback((id: number) => {
+    setItems((now) => now.map((item) => (item.id === id ? { ...item, leaving: true } : item)));
+    setTimeout(() => setItems((now) => now.filter((item) => item.id !== id)), 160);
   }, []);
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const show = useCallback((message: ToastMessage) => {
+    const id = ++seq.current;
+    setItems((now) => [{ ...message, id }, ...now].slice(0, STACK));
+  }, []);
   return (
     <ToastContext.Provider value={show}>
       {children}
-      {message && (
-        <div className={message.bad ? "toast bad" : "toast"} role={message.bad ? "alert" : "status"}>
-          <span>
-            {message.text}
-            {message.sub && <small>{message.sub}</small>}
-          </span>
-          {message.undo && (
-            <button type="button" onClick={() => { const undo = message.undo!; show(null); void undo(); }}>{t.undo}</button>
-          )}
-          {message.bad && (
-            <button type="button" onClick={() => show(null)}>{t.dismiss}</button>
-          )}
-        </div>
-      )}
+      <div className="toasts">
+        {items.map((item) => (
+          <Toast key={item.id} item={item} t={t} onClose={() => close(item.id)} />
+        ))}
+      </div>
     </ToastContext.Provider>
+  );
+}
+
+function Toast({ item, t, onClose }: { item: ToastMessage & { leaving?: boolean }; t: T; onClose: () => void }) {
+  const actions = [...(item.actions ?? []), ...(item.undo ? [{ label: t.undo, run: item.undo }] : [])];
+  // 带按钮的多留一会儿，够人看清再点。
+  const life = item.bad ? 0 : actions.length ? 9000 : 4000;
+  const left = useRef(life);
+  const since = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const run = useCallback(() => {
+    if (!life) return;
+    since.current = Date.now();
+    timer.current = setTimeout(onClose, left.current);
+  }, [life, onClose]);
+  const pause = () => {
+    clearTimeout(timer.current);
+    left.current = Math.max(1500, left.current - (Date.now() - since.current));
+  };
+  useEffect(() => {
+    run();
+    return () => clearTimeout(timer.current);
+    // 只在出现时开始计时：onClose 每次渲染都是新的，不能因为它重新计时。
+  }, []);
+  return (
+    <div
+      className={item.leaving ? "tst out" : "tst"}
+      role={item.bad ? "alert" : "status"}
+      onMouseEnter={pause}
+      onMouseLeave={run}
+    >
+      <span className={item.bad ? "ic bad" : "ic ok"} aria-hidden>
+        {item.bad ? (
+          <svg width="12" height="12" viewBox="0 0 12 12"><path d="M6 3v3.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /><circle cx="6" cy="9" r=".95" fill="currentColor" /></svg>
+        ) : (
+          <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 6.2l2.3 2.3 4.7-5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        )}
+      </span>
+      <span className="tx">
+        <strong>{item.text}</strong>
+        {item.sub && <small>{item.sub}</small>}
+        {actions.length > 0 && (
+          <span className="acts">
+            {actions.map((action) => (
+              <button
+                key={action.label}
+                type="button"
+                className={action.quiet ? "quiet" : undefined}
+                onClick={() => {
+                  onClose();
+                  void action.run();
+                }}
+              >
+                {action.label}
+              </button>
+            ))}
+          </span>
+        )}
+      </span>
+      <button type="button" className="x" aria-label={t.dismiss} onClick={onClose}>
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden><path d="M1 1l8 8M9 1L1 9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
+      </button>
+    </div>
   );
 }
 

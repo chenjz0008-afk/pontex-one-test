@@ -1,10 +1,10 @@
 //! 会盖过配置文件的环境变量。只报变量名和所在文件，不读出值。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::agents::AgentId;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Override {
     pub name: String,
     pub source: String,

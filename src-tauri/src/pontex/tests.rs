@@ -104,6 +104,7 @@ fn report() -> KeyReport {
         hint: String::new(),
         models,
         gemini: Some(vec!["google/gemini-3.5-flash".into()]),
+        missing: Vec::new(),
     }
 }
 
@@ -174,30 +175,31 @@ fn uninstalled_agents_are_prepared_without_creating_files() {
     for id in AgentId::ALL {
         assert_eq!(code(&core, id), Code::Waiting);
     }
-    // 装好了、什么都没配过：直接应用
+    // 装好了：只说「可以切了」，一个文件都不碰；用户点了才切
     core.set_install(AgentId::Codex, Install::Installed { version: None });
-    let done = core.apply_waiting();
-    assert_eq!(done.len(), 1);
+    assert_eq!(code(&core, AgentId::Codex), Code::Ready);
+    assert_eq!(b.agent_files(), Vec::<String>::new());
+    ok(core.switch(AgentId::Codex, Target::Pontex));
     assert_eq!(code(&core, AgentId::Codex), Code::Written);
-    // 装好了、已经有自己的登录：一样接入，原来的留底，随时切得回去
+    // 装好了、已经有自己的登录：切过去时原来的留底，随时切得回去
     b.put(".gemini/oauth_creds.json", "{}");
     b.put(GENV, "GEMINI_API_KEY=AIzaMine\n");
     core.set_install(AgentId::GeminiCli, Install::Installed { version: None });
-    assert_eq!(core.apply_waiting().len(), 1);
-    assert_eq!(code(&core, AgentId::GeminiCli), Code::Written);
+    assert_eq!(code(&core, AgentId::GeminiCli), Code::Ready);
+    assert!(b.read(GENV).contains("AIzaMine"), "没点切换，原来的配置原样");
+    ok(core.switch(AgentId::GeminiCli, Target::Pontex));
     ok(core.switch(AgentId::GeminiCli, Target::Native));
     assert!(b.read(GENV).contains("AIzaMine"));
-    // 用户自己切走了，之后不再替他切回来
-    assert!(core.apply_waiting().is_empty());
+    // 用户自己切走了，之后不再提示
     assert_eq!(code(&core, AgentId::GeminiCli), Code::Native);
 }
 
 #[test]
 #[serial_test::serial]
-fn clicking_install_means_connect_once_installed() {
+fn clicking_install_means_ready_to_switch_once_installed() {
     let b = Box_::new();
     let core = b.core(&[AgentId::ClaudeCode]);
-    // 没连接 Key：装好也不接入
+    // 没连接 Key：装好也不提示
     core.expect(AgentId::Codex);
     assert_eq!(code(&core, AgentId::Codex), Code::NotInstalled);
     let only: Vec<Choice> = vec![Choice { agent: AgentId::ClaudeCode, apply: true }];
@@ -209,21 +211,58 @@ fn clicking_install_means_connect_once_installed() {
     core.connect(&key::parse(K2).unwrap(), &report(), &[]);
     assert_eq!(code(&core, AgentId::Codex), Code::Waiting);
     core.set_install(AgentId::Codex, Install::Installed { version: None });
-    assert_eq!(core.apply_waiting().len(), 1);
+    assert_eq!(code(&core, AgentId::Codex), Code::Ready);
+    assert_eq!(b.read(CODEX), "<absent>", "装好了也不替用户切");
+    ok(core.switch(AgentId::Codex, Target::Pontex));
     assert!(b.read(CODEX).contains(K2));
+}
+
+/// 这把 Key 只开通了图片模型：照常连上、照常装，模型开通前谁都不切；开通后只提示可以切了。
+#[test]
+#[serial_test::serial]
+fn a_key_without_models_still_connects_and_only_offers_to_switch_once_they_arrive() {
+    let b = Box_::new();
+    user_with_official_keys(&b);
+    let core = b.core(&[AgentId::ClaudeCode, AgentId::Codex]);
+    let before: Vec<String> = b.agent_files().iter().map(|f| b.read(f)).collect();
+    let image_only = KeyReport {
+        models: vec![ModelInfo { id: "openai/gpt-image-2".into(), aliases: vec![], modality: Some("image".into()), context_length: None }],
+        gemini: None,
+        ..report()
+    };
+    let outcomes = core.connect(&key::parse(K1).unwrap(), &image_only, &all());
+    assert!(outcomes.iter().all(|o| o.result == "no-model"), "{outcomes:?}");
+    assert!(core.snapshot().connected, "Key 有效就算连上：能进 Agent 和 AI 工具箱、能装");
+    assert_eq!(core.stored_key().map(|k| k.hint()), key::parse(K1).ok().map(|k| k.hint()));
+    let after: Vec<String> = b.agent_files().iter().map(|f| b.read(f)).collect();
+    assert_eq!(before, after, "一个 Agent 文件都不碰");
+    assert_eq!(code(&core, AgentId::Codex), Code::NoModel);
+    assert_eq!(code(&core, AgentId::GeminiCli), Code::NoModel, "没装的也一样等");
+    assert_eq!(core.switch(AgentId::Codex, Target::Pontex).error.as_deref(), Some("NO_MODEL"));
+    assert!(core.waiting_for_models());
+
+    // 模型开通了：配置备好，只提示可以切
+    let ready = core.models_arrived(&report());
+    assert!(ready.contains(&AgentId::Codex) && ready.contains(&AgentId::GeminiCli), "{ready:?}");
+    assert!(!core.waiting_for_models());
+    assert_eq!(code(&core, AgentId::Codex), Code::Ready);
+    assert_eq!(code(&core, AgentId::GeminiCli), Code::Waiting, "没装的：装好再提示");
+    let untouched: Vec<String> = b.agent_files().iter().map(|f| b.read(f)).collect();
+    assert_eq!(before, untouched, "开通了也不替用户切");
+    ok(core.switch(AgentId::Codex, Target::Pontex));
+    assert!(b.read(CODEX).contains("gpt-6-luna"), "切过去用的是开通的模型：{}", b.read(CODEX));
 }
 
 #[test]
 #[serial_test::serial]
-fn a_failed_auto_connect_is_not_retried_behind_the_users_back() {
+fn an_empty_model_list_means_every_agent_waits_for_models() {
     let b = Box_::new();
-    let core = b.core(&[]);
-    connect(&core, K1);
-    b.put(CODEX, "this is = = not toml");
-    core.set_install(AgentId::Codex, Install::Installed { version: None });
-    assert!(core.apply_waiting()[0].error.is_some());
-    assert!(core.apply_waiting().is_empty());
-    assert_eq!(b.read(CODEX), "this is = = not toml");
+    let core = b.core(&AgentId::ALL);
+    let empty = KeyReport { listed: false, reason: Some(key::NO_MODELS.into()), models: vec![], gemini: None, ..report() };
+    let outcomes = core.connect(&key::parse(K1).unwrap(), &empty, &all());
+    assert!(outcomes.iter().all(|o| o.result == "no-model"), "{outcomes:?}");
+    assert!(core.snapshot().connected);
+    assert_eq!(b.agent_files(), Vec::<String>::new(), "清单上的候选模型这把 Key 用不了，不能写进去");
 }
 
 #[test]
@@ -1042,4 +1081,45 @@ fn live_media_through_the_real_gateway() {
     let failed = summary["failed"].as_array().unwrap();
     assert!(failed.is_empty(), "有生成没成功：{failed:?}");
     assert!(!raw.is_empty() && !fs::read_to_string(out.join("summary.json")).unwrap().contains(&raw), "Key 不能出现在产物里");
+}
+
+/// 打开就显示上次的结果；程序没变不运行它；升级了能认出新版本。
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn detection_shows_the_last_result_at_once_and_reruns_only_when_the_program_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let b = Box_::new();
+    b.put(".zshrc", "");
+    let program = |version: &str| {
+        let runs = b.path("runs").display().to_string();
+        b.put("bin/codex", &format!("#!/bin/sh\necho run >> \"{runs}\"\necho \"codex-cli {version}\"\n"));
+        fs::set_permissions(b.path("bin/codex"), fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let runs = || fs::read_to_string(b.path("runs")).map(|t| t.lines().count()).unwrap_or(0);
+    let open = || Arc::new(Core::new(super::upstream::Engine::open().unwrap()));
+    let detect = |core: &Arc<Core>| core.detect_each(&[], Duration::from_secs(60), Arc::new(|| {}));
+    let codex = |version: &str| Install::Installed { version: Some(version.into()) };
+    program("1.2.3");
+    let _path = crate::test_support::EnvVars::new().set("PATH", format!("{}:/usr/bin:/bin", b.path("bin").display()));
+
+    let core = open();
+    assert_eq!(core.install(AgentId::Codex), Install::Checking, "第一次打开还没有上次的结果");
+    detect(&core);
+    assert_eq!(core.install(AgentId::Codex), codex("1.2.3"));
+    let first = runs();
+    assert!(first >= 1);
+
+    let core = open();
+    assert_eq!(core.install(AgentId::Codex), codex("1.2.3"), "重新打开：马上就是上次的结果");
+    detect(&core);
+    assert_eq!(runs(), first, "程序没变：一次都不运行");
+
+    program("1.30.0");
+    detect(&core);
+    assert_eq!(core.install(AgentId::Codex), codex("1.30.0"), "升级了：认出新版本");
+    assert!(runs() > first);
 }

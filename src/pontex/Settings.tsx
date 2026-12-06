@@ -31,6 +31,18 @@ export function Settings({ snapshot, t, onConnect }: { snapshot: Snapshot; t: T;
           </Item>
         )}
       </Group>
+      <Group title={t.appearanceSection}>
+        <Item label={t.appearance} hint={t.themeHints[snapshot.prefs.theme ?? "auto"]}>
+          <Appearance value={snapshot.prefs.theme} t={t} onChange={(theme) => save({ theme })} />
+        </Item>
+        <Item label={t.language} htmlFor="px-language">
+          <select id="px-language" value={snapshot.prefs.language ?? ""} onChange={(e) => save({ language: e.target.value || null })}>
+            <option value="">{t.languageAuto}</option>
+            <option value="zh">简体中文</option>
+            <option value="en">English</option>
+          </select>
+        </Item>
+      </Group>
       <Group title={t.foldersSection}>
         <Item label={t.foldersDefault} hint={t.foldersDefaultHint(isWindows ? "OneDrive" : "iCloud")} path={folders?.default_dir}>
           <span className="key-side">
@@ -60,14 +72,7 @@ export function Settings({ snapshot, t, onConnect }: { snapshot: Snapshot; t: T;
         )}
       </Group>
       <Updates snapshot={snapshot} t={t} save={save} />
-      <Group title={t.generalSection}>
-        <Item label={t.language} htmlFor="px-language">
-          <select id="px-language" value={snapshot.prefs.language ?? ""} onChange={(e) => save({ language: e.target.value || null })}>
-            <option value="">{t.languageAuto}</option>
-            <option value="zh">简体中文</option>
-            <option value="en">English</option>
-          </select>
-        </Item>
+      <Group title={t.systemSection}>
         <Item label={t.autostart} htmlFor="px-autostart">
           <input
             id="px-autostart"
@@ -103,6 +108,43 @@ export function Settings({ snapshot, t, onConnect }: { snapshot: Snapshot; t: T;
       )}
       {confirming && <Disconnect snapshot={snapshot} t={t} onClose={() => setConfirming(false)} />}
     </section>
+  );
+}
+
+const THEMES = [
+  {
+    value: null,
+    key: "auto",
+    icon: <path d="M2.5 3h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM5.5 14.5h5M8 12v2.5" />,
+  },
+  {
+    value: "light",
+    key: "light",
+    icon: <><circle cx="8" cy="8" r="3" /><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1" /></>,
+  },
+  {
+    value: "dark",
+    key: "dark",
+    icon: <path d="M13.2 10.2A5.6 5.6 0 0 1 5.8 2.8a5.6 5.6 0 1 0 7.4 7.4z" />,
+  },
+] as const;
+
+/** 外观三选一，点一下整个窗口渐变过去。 */
+function Appearance({ value, t, onChange }: { value: Prefs["theme"]; t: T; onChange: (theme: Prefs["theme"]) => void }) {
+  return (
+    <div className="appear" role="radiogroup" aria-label={t.appearance}>
+      {THEMES.map((theme) => {
+        const on = (value ?? null) === theme.value;
+        return (
+          <button key={theme.key} type="button" role="radio" aria-checked={on} className={on ? "on" : undefined} onClick={() => !on && onChange(theme.value)}>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              {theme.icon}
+            </svg>
+            {t.themes[theme.key]}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 

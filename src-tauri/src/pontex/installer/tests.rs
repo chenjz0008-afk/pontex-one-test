@@ -424,3 +424,24 @@ async fn live_mirrors() {
     }
     println!("signatures ok={good} failed={bad}");
 }
+
+/// 下完、校验过的包在安装那一步失败后留着：再装一次直接用，不再碰网络；被改过的不用，重新下。
+#[cfg(unix)]
+#[tokio::test]
+async fn a_verified_download_is_reused_after_a_failed_install() {
+    let bytes = package(&entry(), "#!/bin/sh\nexit 3\n");
+    let (url, hits) = mirror(bytes.clone(), Mode::Good).await;
+    let s = setup(vec![url], &bytes);
+    assert_eq!(s.run(&AtomicBool::new(false)).await.0, Err(RUN.into()));
+    let downloaded = hits.load(Ordering::SeqCst);
+    assert!(downloaded > 0);
+    let (_, seen) = s.run(&AtomicBool::new(false)).await;
+    assert_eq!(hits.load(Ordering::SeqCst), downloaded, "第二次一个字节都不下");
+    assert!(seen.iter().any(|p| p.kept), "界面要能说「已下载，不用重新下载」");
+
+    let cache = s.installer.layout.cache();
+    let file = std::fs::read_dir(&cache).unwrap().flatten().find(|e| e.path().extension().is_some_and(|x| x == "tgz")).unwrap().path();
+    std::fs::write(&file, b"tampered").unwrap();
+    let _ = s.run(&AtomicBool::new(false)).await;
+    assert!(hits.load(Ordering::SeqCst) > downloaded, "被改过的包不用，重新下");
+}

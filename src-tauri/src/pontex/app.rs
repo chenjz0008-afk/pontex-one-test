@@ -26,6 +26,10 @@ const EVENT_INSTALL: &str = "px://install";
 const EVENT_UPDATE: &str = "px://update";
 /// 多久自己检查一次装没装、配置有没有被改。只读本机，不联网。
 const REFRESH: Duration = Duration::from_secs(600);
+/// 一轮检测最多等多久再往下走（接入、配媒体 MCP）。卡住的那个留在后台，结果出来照样刷新界面。
+const DETECT_WAIT: Duration = Duration::from_secs(12);
+/// 有 Agent 在等模型开通时，隔多久查一次这把 Key 的模型。
+const MODEL_CHECK: Duration = Duration::from_secs(300);
 /// 问一次「我们装的有没有新版」。
 const UPDATE_CHECK: Duration = Duration::from_secs(6 * 3600);
 
@@ -35,6 +39,7 @@ pub struct Runtime {
     ready_skill: Mutex<Option<Ready>>,
     last_detect: Mutex<Option<Instant>>,
     last_update_check: Mutex<Option<Instant>>,
+    last_model_check: Mutex<Option<Instant>>,
     jobs: Jobs,
     /// 本机媒体 MCP；端口一个都占不到时没有。
     media: OnceLock<Arc<Media>>,
@@ -116,22 +121,49 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 
 /// 重新检测；装好了等着应用的顺便应用。
 async fn refresh(app: &AppHandle, core: &Arc<Core>) {
+    refresh_with(app, core, &[]).await;
+}
+
+/// `force` 里的 Agent 不看指纹，一定真的检测一次（刚装好、刚卸掉的）。
+async fn refresh_with(app: &AppHandle, core: &Arc<Core>, force: &[AgentId]) {
     *lock(&app.state::<Runtime>().last_detect) = Some(Instant::now());
-    let worker = core.clone();
-    if blocking(move || worker.detect_all()).await.is_err() {
+    let (worker, handle, force) = (core.clone(), app.clone(), force.to_vec());
+    // 每有一个 Agent 的结果变了就刷新一次界面，不等最慢的那个。
+    let changed: Arc<dyn Fn() + Send + Sync> = Arc::new(move || publish(&handle));
+    if blocking(move || worker.detect_each(&force, DETECT_WAIT, changed)).await.is_err() {
         return;
     }
-    let applied = {
+    // 联网放在锁外面：查模型的时候不挡切换。
+    let models = check_models(app, core).await;
+    {
         let _guard = core.op.lock().await;
-        let worker = core.clone();
-        let applied = blocking(move || worker.apply_waiting()).await.unwrap_or_default();
+        if let Some(report) = models {
+            let worker = core.clone();
+            let ready = blocking(move || worker.models_arrived(&report)).await.unwrap_or_default();
+            if !ready.is_empty() {
+                log::info!("[PONTEX] 模型开通了，可以切到 PonteX：{ready:?}");
+            }
+        }
         configure_media(app).await;
-        applied
-    };
-    publish(app);
-    for outcome in applied.iter().filter(|o| o.error.is_none()) {
-        verify_one(app, core, outcome.agent).await;
     }
+    publish(app);
+}
+
+/// 有 Agent 在等模型开通：隔一阵用已连接的 Key 查一次模型。不到时候、没人在等就不联网。
+async fn check_models(app: &AppHandle, core: &Arc<Core>) -> Option<KeyReport> {
+    if !core.waiting_for_models() {
+        return None;
+    }
+    {
+        let runtime = app.state::<Runtime>();
+        let mut last = lock(&runtime.last_model_check);
+        if last.is_some_and(|at| at.elapsed() < MODEL_CHECK) {
+            return None;
+        }
+        *last = Some(Instant::now());
+    }
+    let key = core.stored_key()?;
+    Some(key::check(&key).await)
 }
 
 /// 媒体 MCP 配进 Agent：连着 Key 就配上，后装的也配上，用户关掉的不动。调用方先拿 `core.op` 锁。
@@ -214,7 +246,7 @@ async fn px_refresh(app: AppHandle, force: bool, runtime: State<'_, Runtime>) ->
     if recent && !force {
         publish(&app);
     } else {
-        refresh(&app, &core).await;
+        refresh_with(&app, &core, if force { &AgentId::ALL } else { &[] }).await;
         if force {
             let (app, core) = (app.clone(), core.clone());
             tauri::async_runtime::spawn(async move { check_updates(&app, &core, true).await });
@@ -334,9 +366,22 @@ pub async fn disconnect(app: &AppHandle, agent: Option<AgentId>) -> Result<Vec<O
 
 #[tauri::command]
 async fn px_set_prefs(app: AppHandle, runtime: State<'_, Runtime>, prefs: Prefs) -> Result<(), String> {
+    paint_window(&app, &prefs);
     runtime.core()?.set_prefs(prefs)?;
     publish(&app);
     Ok(())
+}
+
+/// 系统画的那部分（Windows 的标题栏、滚动条、右键菜单）跟着「外观」走；跟随系统就交还给系统。
+fn paint_window(app: &AppHandle, prefs: &Prefs) {
+    let theme = match prefs.theme.as_deref() {
+        Some("light") => Some(tauri::Theme::Light),
+        Some("dark") => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_theme(theme);
+    }
 }
 
 #[tauri::command]
@@ -361,6 +406,7 @@ async fn px_open(app: AppHandle, target: String, agent: Option<AgentId>) -> Resu
         "install" => agent.ok_or("missing agent")?.install_url(),
         "workbuddy" => return upstream::open_workbuddy().await,
         "codex-app" => return blocking(installer::desktop::open).await?,
+        "codex-shortcut" => return blocking(installer::desktop::shortcut).await?,
         "data" => {
             let dir = upstream::device_dir();
             return app
@@ -808,7 +854,7 @@ async fn work(app: &AppHandle, core: &Arc<Core>) {
             }
         }
         // 装好一个就认一个：检测、接入、验证都在这里面。
-        refresh(app, core).await;
+        refresh_with(app, core, &[id]).await;
     }
     runtime.jobs.running.store(false, Ordering::SeqCst);
     // 收尾的瞬间又排进来的，接着做。
@@ -822,7 +868,11 @@ async fn install_one(app: &AppHandle, runtime: &Runtime, id: AgentId) -> Result<
     let handle = app.clone();
     if lock(&runtime.jobs.app).remove(&id) {
         // 桌面版装进系统的应用目录，不经过我们的 bin，也不改 PATH。
-        return installer.install_app(&runtime.jobs.cancel, &move |p| report(&handle, p)).await;
+        let version = installer.install_app(&runtime.jobs.cancel, &move |p| report(&handle, p)).await?;
+        // 在 Codex 那一行下面提醒一次：以后从 PonteX 打开（Windows 上桌面没有它的图标）。
+        let core = runtime.core()?;
+        core.set_prefs(Prefs { codex_app_hint: true, ..core.prefs() })?;
+        return Ok(version);
     }
     let version = installer
         .install(id, &runtime.jobs.cancel, &move |p| report(&handle, p))
@@ -901,7 +951,7 @@ async fn px_uninstall(app: AppHandle, runtime: State<'_, Runtime>, agent: AgentI
         .await??;
     }
     lock(&runtime.jobs.progress).remove(&agent);
-    refresh(&app, &core).await;
+    refresh_with(&app, &core, &[agent]).await;
     Ok(())
 }
 
@@ -966,6 +1016,14 @@ fn run_core(app: &AppHandle, core: Arc<Core>) {
                 self_update(&updater, &updater_core, false).await;
             }
             tokio::time::sleep(update::INTERVAL).await;
+        }
+    });
+    // 终端里的 PATH 在后台重读一遍：用户改了 .zshrc、新装了 nvm，就再核对一次。
+    let (shell_app, shell_core) = (app.clone(), core.clone());
+    tauri::async_runtime::spawn(async move {
+        let worker = shell_core.clone();
+        if blocking(move || worker.refresh_shell_path()).await == Ok(true) {
+            refresh(&shell_app, &shell_core).await;
         }
     });
     let handle = app.clone();
@@ -1048,6 +1106,7 @@ pub fn run() {
                 ready_skill: Mutex::default(),
                 last_detect: Mutex::default(),
                 last_update_check: Mutex::default(),
+                last_model_check: Mutex::default(),
                 jobs: Jobs::default(),
                 media: OnceLock::new(),
             };
@@ -1079,6 +1138,9 @@ pub fn run() {
             }
 
             tray::create(&handle)?;
+            if let Some(core) = &core {
+                paint_window(&handle, &core.prefs());
+            }
             publish(&handle);
             let hidden = std::env::args().any(|a| a == autostart::HIDDEN);
             if hidden {
