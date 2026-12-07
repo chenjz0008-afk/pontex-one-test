@@ -1,10 +1,11 @@
 // AI 工具箱：技能和 MCP 放一页，上面一个切换，默认是技能。
 // 每一行右边是每个装着的 Agent 的图标：亮着 = 已启用，点一下就启用或停用（先变，后台再写）。
 // MCP 页分两块：「PonteX 内置」只能开关；「你的 MCP」是从 Agent 里读进来的和自己加的。
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, type AgentId, type McpHealth, type McpWhy, type Snapshot, type Toolbox as Data, type ToolMcp } from "./api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, type AgentId, type McpHealth, type McpWhy, type Snapshot, type Toolbox as Data, type ToolGroup, type ToolMcp } from "./api";
 import { list, reason, type T } from "./i18n";
 import { fillHole, holes, isLocal, named, PRESETS, recognize, risks, runtimeOf, target, type Draft, type Server } from "./mcpPaste";
+import { arrange, groupKey, marks, skillKey, type Entry, type Sort } from "./skillList";
 import { AgentGlyph, Button, Copyable, Dialog, MARK_TILE, Notice, useToast } from "./ui";
 import githubLogo from "@/icons/extracted/github.svg";
 import playwrightLogo from "@/assets/brand/playwright-logo.svg";
@@ -15,8 +16,56 @@ type Health = { state: McpHealth | "checking"; why?: McpWhy | null };
 /** One 内置的媒体 MCP（后端 `media::MCP_ID`）：地址和凭据由 One 维护，只能按 Agent 开关。 */
 const BUILTIN_MCP = "pontex";
 
-export function Toolbox({ snapshot, t, tab, onTab }: { snapshot: Snapshot; t: T; tab: Tab; onTab: (tab: Tab) => void }) {
-  const [data, setData] = useState<Data | null>(null);
+/** 上次的结果：再打开工具箱时先显示它，后台再刷新，不出现「正在检查」。 */
+let last: Data | null = null;
+const OPEN_KEY = "px-open-groups";
+function readOpen(): Set<string> {
+  return new Set(load<string[]>(OPEN_KEY, []));
+}
+/** 本机记住的小偏好（展开、置顶、排序）：读不到就用默认，写不进也不影响使用。 */
+function load<V>(key: string, fallback: V): V {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as V) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+function save(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // 记不住也没关系，只是下次回到默认。
+  }
+}
+const PIN_KEY = "px-pinned-skills";
+const SORT_KEY = "px-skill-sort";
+/** 技能到这么多个才出现搜索框和排序：一屏放得下时它们只是多余的东西。 */
+const FIND_AT = 8;
+
+/** 装好以后「在 AI 工具箱里查看」：滚到它、闪一下。 */
+export type Reveal = { kind: "skill" | "collection"; slug: string };
+
+export function Toolbox({
+  snapshot,
+  t,
+  tab,
+  onTab,
+  onCollection,
+  reveal,
+  onRevealed,
+}: {
+  snapshot: Snapshot;
+  t: T;
+  tab: Tab;
+  onTab: (tab: Tab) => void;
+  /** 打开合集确认窗；`focus` 是只勾的那几个成员（补齐、更新）。 */
+  onCollection: (slug: string, focus: string[]) => void;
+  reveal?: Reveal | null;
+  onRevealed?: () => void;
+}) {
+  const [data, setData] = useState<Data | null>(last);
+  const [expanded, setExpanded] = useState<Set<string>>(readOpen);
   const [failed, setFailed] = useState<string | null>(null);
   const [health, setHealth] = useState<Record<string, Health>>({});
   const [busy, setBusy] = useState<string | null>(null);
@@ -24,6 +73,12 @@ export function Toolbox({ snapshot, t, tab, onTab }: { snapshot: Snapshot; t: T;
   const [open, setOpen] = useState<string | null>(null);
   const [fresh, setFresh] = useState<string[]>([]);
   const [editing, setEditing] = useState<ToolMcp | "new" | null>(null);
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<Sort>(() => (load<string>(SORT_KEY, "name") === "recent" ? "recent" : "name"));
+  const [pins, setPins] = useState<string[]>(() => load<string[]>(PIN_KEY, []));
+  const [flash, setFlash] = useState<string | null>(null);
+  const [current, setCurrent] = useState(false);
+  const findRef = useRef<HTMLInputElement>(null);
   const toast = useToast();
   const label = useCallback((id: AgentId) => snapshot.agents.find((a) => a.id === id)?.label ?? id, [snapshot.agents]);
 
@@ -34,6 +89,7 @@ export function Toolbox({ snapshot, t, tab, onTab }: { snapshot: Snapshot; t: T;
         .then((next) => {
           setData(next);
           setFailed(null);
+          setCurrent(true);
           return next;
         })
         .catch((cause) => {
@@ -43,6 +99,109 @@ export function Toolbox({ snapshot, t, tab, onTab }: { snapshot: Snapshot; t: T;
     [t],
   );
   useEffect(() => void pull(), [pull]);
+  useEffect(() => {
+    if (data) last = data;
+  }, [data]);
+  // 合集清单在后台换新（缓存超过一天的才联网），有变化再取一次：「有新版本」不用等。
+  const groupSlugs = data?.groups.map((g) => g.slug).join("\n") ?? "";
+  const refreshed = useRef(false);
+  useEffect(() => {
+    if (!groupSlugs || refreshed.current) return;
+    refreshed.current = true;
+    void api
+      .collectionRefresh(groupSlugs.split("\n"))
+      .then((changed) => {
+        if (changed) void pull();
+      })
+      .catch(() => undefined);
+  }, [groupSlugs, pull]);
+
+  function expand(id: string) {
+    setExpanded((now) => {
+      const next = new Set(now);
+      if (!next.delete(id)) next.add(id);
+      save(OPEN_KEY, [...next]);
+      return next;
+    });
+  }
+
+  function pin(key: string) {
+    setPins((now) => {
+      const next = now.includes(key) ? now.filter((k) => k !== key) : [...now, key];
+      save(PIN_KEY, next);
+      return next;
+    });
+  }
+
+  function pickSort(next: Sort) {
+    setSort(next);
+    save(SORT_KEY, next);
+  }
+
+  // ⌘F / Ctrl+F：在技能页直接跳到搜索框。
+  useEffect(() => {
+    if (tab !== "skills") return;
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f" && findRef.current) {
+        event.preventDefault();
+        findRef.current.focus();
+        findRef.current.select();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [tab]);
+
+  // 装好以后跳过来：等拿到最新的列表再找；找到就滚过去闪一下，最新的列表里也没有就算了。
+  useEffect(() => {
+    if (!reveal || !data) return;
+    const group = reveal.kind === "collection" ? data.groups.find((g) => g.slug === reveal.slug) : undefined;
+    const key = group ? groupKey(group.id) : reveal.kind === "skill" && data.skills.some((s) => s.dir === reveal.slug) ? skillKey(reveal.slug) : null;
+    if (!key) {
+      if (current) onRevealed?.();
+      return;
+    }
+    // 属于合集的技能在合集里面：先把合集展开，再滚到那一步。
+    const host = reveal.kind === "skill" ? data.groups.find((g) => g.members.some((m) => m.dir === reveal.slug)) : undefined;
+    if (host && !expanded.has(host.id)) expand(host.id);
+    setQuery("");
+    onRevealed?.();
+    setFlash(key);
+    requestAnimationFrame(() =>
+      document.querySelector(`[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }),
+    );
+    const done = setTimeout(() => setFlash(null), 1800);
+    return () => clearTimeout(done);
+    // 只在要跳的目标或列表变了时跑；展开状态是这里自己改的。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reveal, data, current, onRevealed]);
+
+  /** 整套启用 / 停用：先变，后台再挪；能撤销，撤销是把这次改过的成员一个个改回去。 */
+  async function toggleGroup(group: ToolGroup, agent: AgentId) {
+    if (!data) return;
+    const dirs = group.members.flatMap((m) => (m.dir ? [m.dir] : []));
+    const onIn = (dir: string) => data.skills.find((s) => s.dir === dir)?.on.includes(agent) ?? false;
+    const enabled = !dirs.every(onIn);
+    const changed = dirs.filter((dir) => onIn(dir) !== enabled);
+    const before = data;
+    setData((d) => d && { ...d, skills: d.skills.map((s) => (changed.includes(s.dir) ? { ...s, on: enabled ? [...s.on, agent] : s.on.filter((a) => a !== agent) } : s)) });
+    const key = `group:${group.id}:${agent}`;
+    const slow = setTimeout(() => setBusy(key), 300);
+    try {
+      await api.collectionToggle(group.id, agent, enabled);
+      toast({
+        text: t.collectionToggled(label(agent), enabled, group.title),
+        undo: () => Promise.all(changed.map((dir) => api.skillToggle(dir, agent, !enabled))).finally(pull),
+      });
+    } catch (cause) {
+      setData(before);
+      toast({ bad: true, text: `${t.toggleFailed(label(agent))}：${reason(t, String(cause))}` });
+    } finally {
+      clearTimeout(slow);
+      setBusy(null);
+      void pull();
+    }
+  }
 
   // MCP 页打开时自己检查一遍能不能连上，不用点。
   const check = useCallback((ids: string[]) => {
@@ -177,7 +336,189 @@ export function Toolbox({ snapshot, t, tab, onTab }: { snapshot: Snapshot; t: T;
     );
   };
 
+  const onOf = (dir: string) => data?.skills.find((s) => s.dir === dir)?.on ?? [];
+
+  /** 每行最前面一个 34px 的图形格，和 Agent 页的图标同宽：标题在两页都从同一条线开始。 */
+  const tile = (kind: "skill" | "set") => (
+    <span className={`tile ${kind}`} aria-hidden>
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+        {kind === "set" ? (
+          <>
+            <path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
+            <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" />
+            <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" />
+          </>
+        ) : (
+          <>
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+            <path d="M14 2v6h6M16 13H8M16 17H8M10 9H8" />
+          </>
+        )}
+      </svg>
+    </span>
+  );
+
+  /** 置顶按钮：平时藏着，指到这一行（或用键盘走到）才出现；置顶了一直亮着。 */
+  const pinButton = (key: string, name: string) => {
+    const on = pins.includes(key);
+    return (
+      <button type="button" className={`pin${on ? " on" : ""}`} aria-pressed={on} aria-label={t.pinLabel(name, on)} data-tip={t.pinTip(on)} onClick={() => pin(key)}>
+        <svg viewBox="0 0 24 24" width="15" height="15" fill={on ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <path d="M12 17v5" />
+          <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+        </svg>
+      </button>
+    );
+  };
+  /** 搜索时把对上的字标出来。 */
+  const hl = (text: string) => marks(text, query).map((part, i) => (part.on ? <mark key={i}>{part.text}</mark> : part.text));
+
+  const groupRow = (entry: Extract<Entry, { kind: "group" }>) => {
+    if (!data) return null;
+    const group = entry.group;
+    const open = entry.open || expanded.has(group.id);
+    const present = group.members.flatMap((m) => (m.dir ? [m.dir] : []));
+    // 第二行只说最要紧的一件事，后半句就是链接。
+    const missing = group.missing.length;
+    const newer = group.outdated.length > 0;
+    const action = missing && newer ? t.collectionFillUpdate : missing ? t.collectionFill : newer ? t.collectionUpdate : null;
+    const why = [missing ? t.collectionMissing(missing) : "", newer ? t.collectionNewer : ""].filter(Boolean).join(t.lang === "zh" ? "、" : ", ");
+    return (
+      <li key={entry.key} className={`group${flash === entry.key ? " flash" : ""}`} data-key={entry.key}>
+        <div className="agent-row">
+          <div className="agent-main group-main">
+            {tile("set")}
+            <span className="agent-text">
+              <strong>
+                <button type="button" className="expand" aria-expanded={open} disabled={entry.open} onClick={() => expand(group.id)}>
+                  {hl(group.title)}
+                  <svg className="chev" viewBox="0 0 16 16" width="12" height="12" aria-hidden>
+                    <path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+              </strong>
+              <small className="group-sub">
+              {t.collectionSkills(group.members.length)}
+              {action && (
+                <>
+                  {" · "}{why}{t.lang === "zh" ? "，" : " · "}
+                  <button type="button" className="linkish" onClick={() => onCollection(group.slug, [...group.missing, ...group.outdated])}>{action}</button>
+                </>
+              )}
+              </small>
+            </span>
+          </div>
+          <div className="agent-actions">
+            {pinButton(entry.key, group.title)}
+            <span className="toggles">
+              {data.skill_agents.map((agent) => {
+                const lit = present.filter((dir) => onOf(dir).includes(agent)).length;
+                const all = lit === present.length;
+                const part = lit > 0 && !all;
+                return (
+                  <button
+                    key={agent}
+                    type="button"
+                    role="switch"
+                    aria-checked={part ? "mixed" : all}
+                    aria-label={label(agent)}
+                    className={`tg${all ? " on" : part ? " part" : ""}${busy === `group:${group.id}:${agent}` ? " busy" : ""}`}
+                    data-tip={part ? t.collectionPartlyOn(label(agent)) : t.toggleTip(label(agent), all)}
+                    onClick={() => void toggleGroup(group, agent)}
+                  >
+                    <AgentGlyph id={agent} />
+                  </button>
+                );
+              })}
+            </span>
+          </div>
+        </div>
+        {open && (
+          <ul className={`members${group.flow ? " flow" : ""}`}>
+            {entry.members.map((m) => (
+              <li
+                key={m.id}
+                data-key={m.dir ? skillKey(m.dir) : undefined}
+                className={[m.dir ? "" : "absent", m.dir && flash === skillKey(m.dir) ? "flash" : ""].filter(Boolean).join(" ") || undefined}
+              >
+                <div className="agent-row">
+                  <div className="agent-main">
+                    <span className="step-col" aria-hidden>
+                      {group.flow ? <span className="step">{group.members.indexOf(m) + 1}</span> : <span className="dot-step" />}
+                    </span>
+                    <span className="agent-text">
+                      <strong>
+                        {hl(m.role || m.title)}
+                        {m.role && <span className="soft">{hl(m.title)}</span>}
+                      </strong>
+                      <small>
+                        {!m.dir
+                          ? m.optional
+                            ? t.collectionOptionalMissing
+                            : t.collectionNotInstalled
+                          : entry.open
+                            ? hl(data.skills.find((x) => x.dir === m.dir)?.description ?? "") // 搜索时说明也显示，看得出为什么对上了
+                            : m.also.length
+                              ? t.collectionAlso(m.also.join("」「"))
+                              : ""}
+                      </small>
+                    </span>
+                  </div>
+                  <div className="agent-actions">
+                    {m.dir ? (
+                      toggles("skills", m.dir, onOf(m.dir), data.skill_agents)
+                    ) : (
+                      <Button kind="plain" onClick={() => onCollection(group.slug, [m.slug])}>{t.install}</Button>
+                    )}
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </li>
+    );
+  };
+
   const skills = tab === "skills";
+  // 技能多了才有搜索和排序；正在搜的时候即使删到只剩几个也保留着。
+  const findable = Boolean(data && (data.skills.length >= FIND_AT || query));
+  const view = data
+    ? { ...arrange(data, { query: findable ? query : "", sort: findable ? sort : "name", pins }), searching: findable && query.trim().length > 0 }
+    : null;
+  // 看得见的是一段文字加小箭头（宽度跟着文字走）；上面叠一个透明的原生下拉，菜单和键盘操作都是系统的。
+  const sorter = findable ? (
+    <span className="sorter">
+      {sort === "recent" ? t.sortRecent : t.sortName}
+      <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden>
+        <path d="m4.5 6.5 3.5 3.5 3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+      <select value={sort} aria-label={t.sortLabel} onChange={(event) => pickSort(event.target.value as Sort)}>
+        <option value="name">{t.sortName}</option>
+        <option value="recent">{t.sortRecent}</option>
+      </select>
+    </span>
+  ) : null;
+  const row = (entry: Entry) =>
+    entry.kind === "group" ? (
+      groupRow(entry)
+    ) : (
+      <li key={entry.key} data-key={entry.key} className={flash === entry.key ? "flash" : undefined}>
+        <div className="agent-row">
+          <div className="agent-main">
+            {tile("skill")}
+            <span className="agent-text">
+              <strong>{hl(entry.skill.name)}</strong>
+              {entry.skill.description && <small>{hl(entry.skill.description)}</small>}
+            </span>
+          </div>
+          <div className="agent-actions">
+            {pinButton(entry.key, entry.skill.name)}
+            {toggles("skills", entry.skill.dir, entry.skill.on, data!.skill_agents)}
+          </div>
+        </div>
+      </li>
+    );
   const builtins = data?.mcps.filter((m) => m.id === BUILTIN_MCP) ?? [];
   const mine = data?.mcps.filter((m) => m.id !== BUILTIN_MCP) ?? [];
   return (
@@ -194,6 +535,37 @@ export function Toolbox({ snapshot, t, tab, onTab }: { snapshot: Snapshot; t: T;
             <span className="count">{data?.mcps.length ?? "–"}</span>
           </button>
         </div>
+        {skills && findable && (
+          <label className="find">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
+              <circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" strokeWidth="1.5" />
+              <path d="m10.5 10.5 3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+            <input
+              ref={findRef}
+              type="search"
+              value={query}
+              placeholder={t.searchSkills(data?.skills.length ?? 0)}
+              aria-label={t.searchSkills(data?.skills.length ?? 0)}
+              spellCheck={false}
+              autoComplete="off"
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                if (query) setQuery("");
+                else event.currentTarget.blur();
+              }}
+            />
+            {query ? (
+              <button type="button" className="find-clear" aria-label={t.searchClear} onClick={() => { setQuery(""); findRef.current?.focus(); }}>
+                <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden><path d="m4.5 4.5 7 7m0-7-7 7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+              </button>
+            ) : (
+              <kbd aria-hidden>{navigator.userAgent.includes("Mac") ? "⌘F" : "Ctrl F"}</kbd>
+            )}
+          </label>
+        )}
         <span className="agent-actions">
           {skills ? (
             <Button kind="plain" onClick={() => void api.open("skills")}>{t.browseSkills} ↗</Button>
@@ -217,22 +589,48 @@ export function Toolbox({ snapshot, t, tab, onTab }: { snapshot: Snapshot; t: T;
             <p className="note">{t.noSkills}</p>
           ) : (
             <>
-              <div className="cols-head">{t.enabledIn}</div>
-              <ul className="list">
-                {data.skills.map((skill) => (
-                  <li key={skill.dir}>
-                    <div className="agent-row">
-                      <div className="agent-main">
-                        <span className="agent-text">
-                          <strong>{skill.name}</strong>
-                          {skill.description && <small>{skill.description}</small>}
-                        </span>
-                      </div>
-                      <div className="agent-actions">{toggles("skills", skill.dir, skill.on, data.skill_agents)}</div>
+              {view && (
+                <>
+                  {view.searching ? (
+                    <div className="section-head" role="status">
+                      <span>{t.searchCount(view.count)}</span>
+                      <span>{t.enabledIn}</span>
                     </div>
-                  </li>
-                ))}
-              </ul>
+                  ) : view.pinned.length > 0 ? (
+                    <div className="section-head">
+                      <b>{t.pinnedHead}</b>
+                      <span>{t.enabledIn}</span>
+                    </div>
+                  ) : (
+                    <div className="section-head">
+                      <span className="head-start">{sorter}</span>
+                      <span>{t.enabledIn}</span>
+                    </div>
+                  )}
+                  {view.searching ? (
+                    view.count > 0 && <ul className="list">{[...view.pinned, ...view.rest].map(row)}</ul>
+                  ) : (
+                    <>
+                      {view.pinned.length > 0 && <ul className="list">{view.pinned.map(row)}</ul>}
+                      {view.pinned.length > 0 && view.rest.length > 0 && (
+                        <div className="section-head">
+                          <span className="head-start">
+                            <b>{t.othersHead}</b>
+                            {sorter}
+                          </span>
+                        </div>
+                      )}
+                      {view.rest.length > 0 && <ul className="list">{view.rest.map(row)}</ul>}
+                    </>
+                  )}
+                  {view.searching && view.count === 0 && (
+                    <div className="find-none">
+                      <p>{t.searchNone(query.trim())}</p>
+                      <Button kind="plain" onClick={() => void api.open("skills-search", undefined, query.trim())}>{t.searchSite} ↗</Button>
+                    </div>
+                  )}
+                </>
+              )}
             </>
           )}
           <p className="note">{t.skillsNote}</p>

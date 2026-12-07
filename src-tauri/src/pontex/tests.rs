@@ -224,7 +224,9 @@ fn a_key_without_models_still_connects_and_only_offers_to_switch_once_they_arriv
     let b = Box_::new();
     user_with_official_keys(&b);
     let core = b.core(&[AgentId::ClaudeCode, AgentId::Codex]);
-    let before: Vec<String> = b.agent_files().iter().map(|f| b.read(f)).collect();
+    // 只比较各 Agent 的配置文件：别的测试并行起的 shell 可能在临时 HOME 里留下自己的缓存文件。
+    let configs = || [CLAUDE, CODEX, AUTH, GENV, GSET, GROK, WB].map(|f| b.read(f));
+    let before = configs();
     let image_only = KeyReport {
         models: vec![ModelInfo { id: "openai/gpt-image-2".into(), aliases: vec![], modality: Some("image".into()), context_length: None }],
         gemini: None,
@@ -234,8 +236,7 @@ fn a_key_without_models_still_connects_and_only_offers_to_switch_once_they_arriv
     assert!(outcomes.iter().all(|o| o.result == "no-model"), "{outcomes:?}");
     assert!(core.snapshot().connected, "Key 有效就算连上：能进 Agent 和 AI 工具箱、能装");
     assert_eq!(core.stored_key().map(|k| k.hint()), key::parse(K1).ok().map(|k| k.hint()));
-    let after: Vec<String> = b.agent_files().iter().map(|f| b.read(f)).collect();
-    assert_eq!(before, after, "一个 Agent 文件都不碰");
+    assert_eq!(before, configs(), "一个 Agent 文件都不碰");
     assert_eq!(code(&core, AgentId::Codex), Code::NoModel);
     assert_eq!(code(&core, AgentId::GeminiCli), Code::NoModel, "没装的也一样等");
     assert_eq!(core.switch(AgentId::Codex, Target::Pontex).error.as_deref(), Some("NO_MODEL"));
@@ -247,8 +248,7 @@ fn a_key_without_models_still_connects_and_only_offers_to_switch_once_they_arriv
     assert!(!core.waiting_for_models());
     assert_eq!(code(&core, AgentId::Codex), Code::Ready);
     assert_eq!(code(&core, AgentId::GeminiCli), Code::Waiting, "没装的：装好再提示");
-    let untouched: Vec<String> = b.agent_files().iter().map(|f| b.read(f)).collect();
-    assert_eq!(before, untouched, "开通了也不替用户切");
+    assert_eq!(before, configs(), "开通了也不替用户切");
     ok(core.switch(AgentId::Codex, Target::Pontex));
     assert!(b.read(CODEX).contains("gpt-6-luna"), "切过去用的是开通的模型：{}", b.read(CODEX));
 }

@@ -9,6 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 use super::agents::AgentId;
+use super::collections;
 use super::consts::{api_origin, API_ORIGIN, SCHEME};
 use super::core::{Choice, Core, Outcome, Snapshot};
 use super::installer::{self, path as install_path, Installer, Phase, Planned, Progress};
@@ -21,7 +22,12 @@ use super::upstream::{self, Engine};
 use super::{autostart, diagnose, mcp, places, toolbox, tray, update, verify};
 
 const EVENT_STATE: &str = "px://state";
+/// 有新的安装请求排进来了（技能或合集），界面去取队首。
 const EVENT_SKILL: &str = "px://skill";
+/// 收到一个不认识的链接（多半是网页比这个版本新）。不带内容。
+const EVENT_LINK_UNKNOWN: &str = "px://link-unknown";
+/// 安装请求最多排几个：再多丢掉最旧的。
+const QUEUE: usize = 5;
 const EVENT_INSTALL: &str = "px://install";
 const EVENT_UPDATE: &str = "px://update";
 /// 多久自己检查一次装没装、配置有没有被改。只读本机，不联网。
@@ -35,8 +41,10 @@ const UPDATE_CHECK: Duration = Duration::from_secs(6 * 3600);
 
 pub struct Runtime {
     core: RwLock<Result<Arc<Core>, StartupError>>,
-    pending_skill: Mutex<Option<String>>,
+    /// 从网页来的安装请求，按到达顺序；正在确认的窗口不会被下一个打断。
+    pending: Mutex<VecDeque<Pending>>,
     ready_skill: Mutex<Option<Ready>>,
+    ready_collection: Mutex<Option<collections::Ready>>,
     last_detect: Mutex<Option<Instant>>,
     last_update_check: Mutex<Option<Instant>>,
     last_model_check: Mutex<Option<Instant>>,
@@ -55,6 +63,14 @@ struct Jobs {
     progress: Mutex<BTreeMap<AgentId, Progress>>,
     /// 这几个要装桌面版（目前只有 Codex）。
     app: Mutex<BTreeSet<AgentId>>,
+}
+
+/// 一个等着用户确认的安装请求。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Pending {
+    Skill { slug: String },
+    Collection { slug: String },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -391,14 +407,21 @@ fn px_autostart(enable: Option<bool>) -> Result<bool, String> {
 
 /// 界面只能打开这几个固定的地方，不能传任意地址。
 #[tauri::command]
-async fn px_open(app: AppHandle, target: String, agent: Option<AgentId>) -> Result<(), String> {
+async fn px_open(app: AppHandle, target: String, agent: Option<AgentId>, query: Option<String>) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
+    let search;
     let url = match target.as_str() {
         "key" => "https://docs.ponte-x.com/admin/api-keys",
         "docs" => "https://docs.ponte-x.com",
         "download" => "https://docs.ponte-x.com/pontex-one",
         "console" => API_ORIGIN,
         "skills" => "https://skills.ponte-x.com",
+        // 工具箱里没搜到：带着同一个词去技能库搜。词只作为查询参数，地址本身是固定的。
+        "skills-search" => {
+            let q: String = query.unwrap_or_default().trim().chars().take(80).collect();
+            search = tauri::Url::parse_with_params("https://skills.ponte-x.com/skills", [("q", q)]).map_err(|e| e.to_string())?;
+            search.as_str()
+        }
         "github-token" => "https://github.com/settings/personal-access-tokens/new",
         "runtime-node" => "https://nodejs.org/zh-cn/download",
         "runtime-uv" => "https://docs.astral.sh/uv/getting-started/installation/",
@@ -582,6 +605,8 @@ struct Toolbox {
     mcp_agents: Vec<AgentId>,
     /// 这次从各 Agent 里新读进来的 MCP 个数。
     imported: usize,
+    /// 技能合集：一组技能在工具箱里收成一行。
+    groups: Vec<collections::Group>,
 }
 
 #[tauri::command]
@@ -597,8 +622,10 @@ async fn px_toolbox(runtime: State<'_, Runtime>) -> Result<Toolbox, String> {
             0
         });
         let skill_agents: Vec<AgentId> = toolbox::AGENTS.into_iter().filter(|a| installed.contains(a)).collect();
+        let skills = toolbox::list(&skill_agents);
         Ok(Toolbox {
-            skills: toolbox::list(&skill_agents),
+            groups: collections::groups(&skills),
+            skills,
             skill_agents,
             mcps: engine.mcp_list()?,
             mcp_agents: installed,
@@ -704,8 +731,8 @@ async fn px_retry(app: AppHandle, runtime: State<'_, Runtime>) -> Result<(), Str
 }
 
 #[tauri::command]
-fn px_pending_skill(runtime: State<'_, Runtime>) -> Option<String> {
-    lock(&runtime.pending_skill).take()
+fn px_pending_next(runtime: State<'_, Runtime>) -> Option<Pending> {
+    lock(&runtime.pending).pop_front()
 }
 
 #[tauri::command]
@@ -739,6 +766,56 @@ async fn px_skill_commit(
         .filter(|ready| ready.slug() == slug)
         .ok_or("SKILL_NOT_READY")?;
     blocking(move || ready.install(&agents)).await
+}
+
+/// 合集的名字和成员：看过的直接用本机缓存，确认窗一打开就有内容。
+#[tauri::command]
+async fn px_collection_info(slug: String) -> Result<collections::Manifest, String> {
+    collections::info(&slug).await
+}
+
+#[tauri::command]
+async fn px_collection_prepare(runtime: State<'_, Runtime>, slug: String) -> Result<collections::Preview, String> {
+    let core = runtime.core()?;
+    let ready = collections::prepare(&slug).await?;
+    // 预览要读每个 Agent 的技能目录，放到后台线程。
+    let installed = move |id| core.install(id).usable();
+    let (preview, ready) = blocking(move || (ready.preview(&installed), ready)).await?;
+    *lock(&runtime.ready_collection) = Some(ready);
+    Ok(preview)
+}
+
+/// 只能装刚刚校验过、给用户看过的那一份；`members` 必须是预览过的成员。
+#[tauri::command]
+async fn px_collection_commit(
+    runtime: State<'_, Runtime>,
+    slug: String,
+    agents: Vec<AgentId>,
+    members: Vec<String>,
+) -> Result<Vec<collections::MemberResult>, String> {
+    let ready = lock(&runtime.ready_collection)
+        .take()
+        .filter(|ready| ready.slug() == slug)
+        .ok_or(collections::NOT_READY)?;
+    blocking(move || ready.install(&agents, &members).map_err(str::to_string)).await?
+}
+
+/// 打开工具箱后在后台调：本机缓存超过一天的合集清单换新。有变化返回 true，界面再取一次工具箱。
+#[tauri::command]
+async fn px_collection_refresh(slugs: Vec<String>) -> Result<bool, String> {
+    Ok(collections::refresh(slugs).await)
+}
+
+/// 整套启用 / 停用。
+#[tauri::command]
+async fn px_collection_toggle(runtime: State<'_, Runtime>, id: String, agent: AgentId, enabled: bool) -> Result<(), String> {
+    let core = runtime.core()?;
+    let installed: Vec<AgentId> = core.snapshot().agents.iter().filter(|a| a.install.usable()).map(|a| a.id).collect();
+    blocking(move || {
+        let agents: Vec<AgentId> = toolbox::AGENTS.into_iter().filter(|a| installed.contains(a)).collect();
+        collections::toggle(&toolbox::list(&agents), &id, agent, enabled)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -970,13 +1047,32 @@ pub fn show_main(app: &AppHandle) {
 /// 链接进来：只记下 slug 并请出主窗口，其余一律忽略。
 fn on_link(app: &AppHandle, raw: &str) {
     match links::parse(raw) {
-        Some(Link::InstallSkill { slug }) => {
-            log::info!("[PONTEX] 收到技能链接: {slug}");
-            *lock(&app.state::<Runtime>().pending_skill) = Some(slug);
+        Some(link) => {
+            let request = match link {
+                Link::InstallSkill { slug } => Pending::Skill { slug },
+                Link::InstallCollection { slug } => Pending::Collection { slug },
+            };
+            log::info!("[PONTEX] 收到安装请求: {request:?}");
+            {
+                let runtime = app.state::<Runtime>();
+                let mut queue = lock(&runtime.pending);
+                // 同一个请求连点几次只算一次；排太多就丢最旧的。
+                if !queue.contains(&request) {
+                    queue.push_back(request);
+                }
+                while queue.len() > QUEUE {
+                    queue.pop_front();
+                }
+            }
             show_main(app);
             let _ = app.emit(EVENT_SKILL, ());
         }
-        None => log::warn!("[PONTEX] 忽略不认识的链接"),
+        // 只记「收到一个不认识的链接」：链接来自网页，不写进日志、不显示出来。
+        None => {
+            log::warn!("[PONTEX] 收到一个不认识的链接");
+            show_main(app);
+            let _ = app.emit(EVENT_LINK_UNKNOWN, ());
+        }
     }
 }
 
@@ -1102,8 +1198,9 @@ pub fn run() {
         .setup(|app| {
             let runtime = Runtime {
                 core: RwLock::new(start_core()),
-                pending_skill: Mutex::default(),
+                pending: Mutex::default(),
                 ready_skill: Mutex::default(),
+                ready_collection: Mutex::default(),
                 last_detect: Mutex::default(),
                 last_update_check: Mutex::default(),
                 last_model_check: Mutex::default(),
@@ -1189,7 +1286,12 @@ pub fn run() {
             px_open,
             px_diagnose,
             px_retry,
-            px_pending_skill,
+            px_pending_next,
+            px_collection_info,
+            px_collection_prepare,
+            px_collection_commit,
+            px_collection_refresh,
+            px_collection_toggle,
             px_skill_info,
             px_skills,
             px_skill_prepare,

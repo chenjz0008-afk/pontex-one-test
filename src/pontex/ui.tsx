@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import markSvg from "@/assets/brand/pontex-mark.svg?raw";
 import wordmarkSvg from "@/assets/brand/pontex-wordmark.svg?raw";
 import oneSvg from "@/assets/brand/pontex-one.svg?raw";
@@ -235,13 +235,22 @@ export function Copyable({ text, t, onCopy }: { text: string; t: T; onCopy?: () 
 /** 用原生 dialog：焦点留在框内，Esc 关闭。 */
 export function Dialog({ title, onClose, locked, children }: { title: string; onClose: () => void; locked?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  // 先打开、再放内容：关着的对话框里 autoFocus 不起作用（元素看不见），showModal 又会把焦点给第一个按钮
+  // （多半是「取消」，看起来像在推荐取消）。这样焦点落在指定了 autoFocus 的地方；没指定就停在对话框本身。
+  // 在绘制前完成，不会闪。
+  const [open, setOpen] = useState(false);
+  useLayoutEffect(() => {
     const dialog = ref.current;
-    if (dialog && !dialog.open) dialog.showModal();
+    if (dialog && !dialog.open) {
+      dialog.showModal();
+      dialog.focus();
+    }
+    setOpen(true);
   }, []);
   return (
     <dialog
       ref={ref}
+      tabIndex={-1}
       aria-label={title}
       onCancel={(event) => {
         event.preventDefault();
@@ -249,7 +258,7 @@ export function Dialog({ title, onClose, locked, children }: { title: string; on
       }}
     >
       <h2>{title}</h2>
-      {children}
+      {open && children}
     </dialog>
   );
 }

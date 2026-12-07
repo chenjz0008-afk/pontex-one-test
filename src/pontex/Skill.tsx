@@ -1,16 +1,40 @@
 import { useEffect, useState } from "react";
-import { api, type AgentId, type SkillInfo, type SkillInstalled, type SkillPreview } from "./api";
+import { api, type AgentId, type CollectionInfo, type SkillInfo, type SkillInstalled, type SkillPreview } from "./api";
 import { placeText, reason, type T } from "./i18n";
 import { AgentIcon, Button, Dialog, Notice } from "./ui";
 
 /** 从网站来的安装请求。这里只有确认和结果，没有技能目录。 */
-export function SkillDialog({ slug, t, onClose, onManage }: { slug: string; t: T; onClose: () => void; onManage: () => void }) {
+export function SkillDialog({
+  slug,
+  t,
+  onClose,
+  onManage,
+  onCollection,
+}: {
+  slug: string;
+  t: T;
+  onClose: () => void;
+  onManage: () => void;
+  /** 它属于某个合集：结果页上「装好整套」。 */
+  onCollection: (slug: string) => void;
+}) {
   const [info, setInfo] = useState<SkillInfo | null>(null);
   const [preview, setPreview] = useState<SkillPreview | null>(null);
   const [picked, setPicked] = useState<Set<AgentId>>(new Set());
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<SkillInstalled[] | null>(null);
+  // 它属于的合集（第一个）：装好后告诉用户「它是某合集的第几步」。名字在后台取，取不到就不说。
+  const [collection, setCollection] = useState<CollectionInfo | null>(null);
+  const partOf = preview?.collections[0]?.replace("@pontex/collections/", "");
+  useEffect(() => {
+    if (!partOf) return;
+    let alive = true;
+    void api.collectionInfo(partOf).then((found) => alive && setCollection(found)).catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [partOf]);
 
   useEffect(() => {
     let alive = true;
@@ -86,6 +110,11 @@ export function SkillDialog({ slug, t, onClose, onManage }: { slug: string; t: T
           </>
         )}
         {ok.some((d) => d.backup) && <p className="note">{t.skillBackup}</p>}
+        {ok.length > 0 && collection && (
+          <Notice action={<Button kind="quiet" onClick={() => onCollection(collection.slug)}>{t.collectionInstallAll}</Button>}>
+            {t.collectionPartOf(collection.title, collection.flow ? collection.members.findIndex((m) => m.slug === slug) + 1 || null : null)}
+          </Notice>
+        )}
         {bad.map((d) => <Notice key={d.agent} tone="bad">{label(d.agent)}：{reason(t, d.error)}</Notice>)}
         <div className="row end">
           {ok.length > 0 && <Button kind="quiet" onClick={onManage}>{t.skillManage}</Button>}
@@ -99,7 +128,6 @@ export function SkillDialog({ slug, t, onClose, onManage }: { slug: string; t: T
     <Dialog title={preview.title} onClose={onClose} locked={busy}>
       <p className="muted">{t.skillFrom(preview.version, preview.file_count)}</p>
       <p>{preview.description}</p>
-      {preview.safety_note && <Notice tone="warn">{preview.safety_note}</Notice>}
       {preview.scripts.length > 0 && (
         <details className="scripts">
           <summary>{t.skillScripts(preview.scripts.length)}</summary>

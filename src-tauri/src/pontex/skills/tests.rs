@@ -211,3 +211,46 @@ fn leaves_symlinked_skills_alone() {
     assert_eq!(done[0].error.as_deref(), Some("SKILL_LINKED"));
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
 }
+
+/// 旧版 One 读新文件、新版读旧文件：两个方向都不能坏。
+#[test]
+fn the_lock_file_reads_both_ways() {
+    let old = r#"{"version":1,"skills":{"demo":{"/x/demo":{"version":"1","agent":"codex","tree":"t","title":"演示"}}}}"#;
+    let lock: Lock = serde_json::from_str(old).unwrap();
+    assert!(lock.collections.is_empty());
+    assert!(!serde_json::to_string(&lock).unwrap().contains("collections"), "没有分组时不写这个字段");
+
+    let mut lock = lock;
+    lock.collections.insert(
+        "@pontex/collections/ai-drama".into(),
+        CollectionEntry { slug: "ai-drama".into(), title: "AI 短剧".into(), members: vec!["@pontex/demo".into()], updated: "2026-12-07".into() },
+    );
+    let new = serde_json::to_string(&lock).unwrap();
+    /// 旧版本的结构：只有 version 和 skills。
+    #[derive(serde::Deserialize)]
+    struct OldLock {
+        version: u32,
+        skills: BTreeMap<String, BTreeMap<String, LockEntry>>,
+    }
+    let read_by_old: OldLock = serde_json::from_str(&new).unwrap();
+    assert_eq!(read_by_old.version, 1);
+    assert!(read_by_old.skills.contains_key("demo"));
+}
+
+#[test]
+#[serial_test::serial]
+fn a_copied_skill_keeps_its_install_record() {
+    let _home = home();
+    let mut lock = Lock::default();
+    lock.skills.entry("demo".into()).or_default().insert(
+        "/a/demo".into(),
+        LockEntry { version: "1".into(), agent: AgentId::ClaudeCode, tree: "t".into(), title: "演示".into() },
+    );
+    save_lock(&lock).unwrap();
+    record_copy(Path::new("/a/demo"), Path::new("/b/demo"), AgentId::Codex);
+    let copied = load_lock().skills["demo"]["/b/demo"].clone();
+    assert_eq!((copied.agent, copied.tree.as_str()), (AgentId::Codex, "t"));
+    // 不是我们装的：什么都不记
+    record_copy(Path::new("/c/other"), Path::new("/d/other"), AgentId::Codex);
+    assert_eq!(load_lock().skills.len(), 1);
+}

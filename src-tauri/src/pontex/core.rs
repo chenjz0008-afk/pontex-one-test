@@ -33,8 +33,6 @@ pub struct Core {
     seen: Mutex<detect::Cache>,
     /// 正在真的检测的：同一个 Agent 同一时间只跑一次。
     probing: Mutex<BTreeSet<AgentId>>,
-    /// 读登录 shell 的 PATH 一次只读一个。
-    shell_fetch: Mutex<()>,
     /// 连接、切换、断开一次只做一个。
     pub op: tokio::sync::Mutex<()>,
 }
@@ -121,7 +119,6 @@ impl Core {
             updates: Mutex::default(),
             seen: Mutex::new(seen),
             probing: Mutex::default(),
-            shell_fetch: Mutex::default(),
             op: tokio::sync::Mutex::new(()),
         }
     }
@@ -221,33 +218,22 @@ impl Core {
         self.seen.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 登录 shell 的 PATH：存过就用存过的；从来没有就现读一次。会启动 shell，只在后台线程调用。
+    /// 登录 shell 的 PATH：存过就用存过的（打开就能算指纹）；从来没有就现读一次。只在后台线程调用。
     pub fn shell_path(&self) -> Option<String> {
-        if !cfg!(unix) {
-            return None;
-        }
         if let Some(path) = self.seen().shell_path.clone() {
             return Some(path);
         }
-        let _one = self.shell_fetch.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(path) = self.seen().shell_path.clone() {
-            return Some(path);
-        }
-        let found = detect::login_path()?;
+        let found = upstream::login_path()?;
         let mut seen = self.seen();
         seen.shell_path = Some(found.clone());
         detect::save(&seen);
         Some(found)
     }
 
-    /// 重新读一次登录 shell 的 PATH。和存过的不一样（用户改了 .zshrc、装了 nvm）返回 true。
-    /// 会启动 shell，只在后台线程调用。
+    /// 这次打开读到的登录 shell PATH 和存着的不一样（用户改了 .zshrc、装了 nvm）：存下新的，返回 true。
+    /// 每个进程只读一次登录 shell（和 MCP 检查共用），只在后台线程调用。
     pub fn refresh_shell_path(&self) -> bool {
-        if !cfg!(unix) {
-            return false;
-        }
-        let _one = self.shell_fetch.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(found) = detect::login_path() else { return false };
+        let Some(found) = upstream::login_path() else { return false };
         let mut seen = self.seen();
         let before = seen.shell_path.replace(found.clone());
         if before.as_deref() == Some(found.as_str()) {

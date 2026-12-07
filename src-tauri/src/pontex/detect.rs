@@ -5,13 +5,13 @@
 //! - 「指纹」= 能找到这个命令的每一个文件的路径、大小、修改时间，顺着符号链接和 npm 启动脚本
 //!   找到真正的程序文件，再加上 PATH 本身。指纹没变就不启动任何进程；
 //! - 指纹变了，或者离上次真的检测超过一天，才在后台按原来的方式（运行 `--version`）检测一次；
-//! - 图形界面启动的程序拿不到终端里的 PATH（nvm、Homebrew 等）：登录 shell 的 PATH 只取一次、
-//!   存下来，之后在后台更新。
+//! - 图形界面启动的程序拿不到终端里的 PATH（nvm、Homebrew 等）：用 `upstream::login_path`（每个进程
+//!   只跑一次登录 shell）拿到后存下来，下次打开不用等它就能算指纹，再在后台核对。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -25,8 +25,6 @@ const FILE: &str = "detect.json";
 const VERSION: u32 = 1;
 /// 指纹没变也要隔这么久再真的检测一次，兜住指纹看不到的变化。
 const MAX_AGE: i64 = 24 * 3600;
-/// 读登录 shell 的 PATH 最多等多久。
-const SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 /// 启动脚本超过这么大就不当文本读。
 const SCRIPT_LIMIT: u64 = 64 << 10;
 
@@ -267,85 +265,12 @@ fn expand(raw: &str) -> String {
     .into_owned()
 }
 
-/* ───────────────────────── 登录 shell 的 PATH ───────────────────────── */
-
-const MARK: &str = "__PONTEX_PATH__";
-
-/// 在登录 shell 里读一次 PATH。读不到（没有 shell、超时、配置报错）返回 None。
-pub fn login_path() -> Option<String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        use std::process::{Command, Stdio};
-        let shell = std::env::var("SHELL").ok().filter(|s| {
-            let name = s.rsplit('/').next().unwrap_or_default();
-            s.starts_with('/') && matches!(name, "zsh" | "bash" | "fish" | "sh" | "dash" | "ksh")
-        })?;
-        let mut command = Command::new(&shell);
-        command
-            .args(["-ilc", &format!("echo {MARK}; command printenv PATH")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        // 新会话：脱离控制终端（不会被 SIGTTIN 停住），超时时整组一起结束。
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let started = Instant::now();
-        let found = run(command, SHELL_TIMEOUT).and_then(|out| parse_login_path(&String::from_utf8_lossy(&out)));
-        log::info!("[PONTEX] 读登录 shell 的 PATH：{} ms，读到了：{}", started.elapsed().as_millis(), found.is_some());
-        found
-    }
-    #[cfg(not(unix))]
-    None
-}
-
-/// shell 的配置文件可能先打印别的东西：只认标记后面那一行。
-fn parse_login_path(stdout: &str) -> Option<String> {
-    let (_, after) = stdout.rsplit_once(MARK)?;
-    let line = after.lines().map(str::trim).find(|l| !l.is_empty())?;
-    line.contains('/').then(|| line.to_string())
-}
-
-/// 运行到结束或超时；超时把整组进程结束掉。只返回标准输出。
-#[cfg(unix)]
-fn run(mut command: std::process::Command, timeout: Duration) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let mut child = command.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
-    let (send, receive) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        let _ = send.send(buf);
-    });
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
-            _ => {
-                let group = -(child.id() as libc::pid_t);
-                unsafe { libc::kill(group, libc::SIGKILL) };
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-    // shell 退出了，但它在后台留下的进程可能还开着输出：最多再等一秒。
-    receive.recv_timeout(Duration::from_secs(1)).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    // 指纹会读进程的 PATH；改环境变量的测试都标了 serial，这几个也排进同一个队，免得读到别的测试改了一半的 PATH。
 
     fn touch(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -357,6 +282,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn the_stamp_changes_only_when_the_program_changes() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("bin");
@@ -371,6 +297,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn a_new_folder_on_the_path_changes_the_stamp() {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("a").display().to_string();
@@ -379,6 +306,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn npm_shims_are_followed_to_the_real_program() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("bin");
@@ -399,6 +327,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn our_own_shims_are_followed_too() {
         let dir = tempfile::tempdir().unwrap();
         let entry = dir.path().join("tools/codex/1.0.0/bin/codex.js");
@@ -415,6 +344,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[serial_test::serial]
     fn a_symlink_to_a_new_version_changes_the_stamp() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("bin");
@@ -447,14 +377,6 @@ mod tests {
         let file = dir.path().join("claude");
         fs::write(&file, b"\x7fELF\0\0\0'/etc/passwd'").unwrap();
         assert!(script_targets(&file).is_empty());
-    }
-
-    #[test]
-    fn the_login_path_survives_noisy_shell_startup() {
-        let out = format!("Welcome!\nnvm: using node 22\n{MARK}\n/Users/a/.nvm/versions/node/v22/bin:/usr/bin\n");
-        assert_eq!(parse_login_path(&out).as_deref(), Some("/Users/a/.nvm/versions/node/v22/bin:/usr/bin"));
-        assert_eq!(parse_login_path("no marker here"), None);
-        assert_eq!(parse_login_path(&format!("{MARK}\n\n")), None);
     }
 
     #[test]

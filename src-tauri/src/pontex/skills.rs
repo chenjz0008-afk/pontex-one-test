@@ -36,8 +36,9 @@ struct Manifest {
     version: String,
     #[serde(default, rename = "worksWith")]
     works_with: Vec<String>,
-    #[serde(default, rename = "safetyNote")]
-    safety_note: Option<String>,
+    /// 属于哪些合集（合集的 id）。
+    #[serde(default)]
+    collections: Vec<String>,
     files: Vec<ManifestFile>,
     zip: ManifestZip,
 }
@@ -76,8 +77,9 @@ pub struct Preview {
     pub file_count: usize,
     pub bytes: usize,
     pub scripts: Vec<String>,
-    pub safety_note: Option<String>,
     pub targets: Vec<TargetView>,
+    /// 属于哪些合集（合集的 id）：装完时提示「它是某个合集的第几步」。
+    pub collections: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -119,6 +121,21 @@ struct Lock {
     version: u32,
     /// `slug` → 目录 → 装下去时的内容。
     skills: BTreeMap<String, BTreeMap<String, LockEntry>>,
+    /// 合集 id → 这些技能是一起装的。只是分组，真正的安装记录在 `skills` 里。
+    /// 旧版本不认识这个字段会忽略它（没有 `deny_unknown_fields`），新版本读旧文件补空。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    collections: BTreeMap<String, CollectionEntry>,
+}
+
+/// 一起装过的一个合集。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionEntry {
+    pub slug: String,
+    pub title: String,
+    /// 成员技能的 id，按合集顺序。
+    pub members: Vec<String>,
+    #[serde(default)]
+    pub updated: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,6 +188,35 @@ fn hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// 记录里的合集分组。
+pub(super) fn collections() -> BTreeMap<String, CollectionEntry> {
+    load_lock().collections
+}
+
+/// 记下「这些技能是一起装的」。
+pub(super) fn remember_collection(id: &str, entry: CollectionEntry) -> Result<(), String> {
+    let mut lock = load_lock();
+    lock.version = 1;
+    lock.collections.insert(id.to_string(), entry);
+    save_lock(&lock)
+}
+
+/// 工具箱把技能从一个 Agent 复制到另一个时，安装记录也照抄一份：以后更新显示「从 x 更新」，
+/// 而不是「改过，会先备份」。原来没有记录（不是我们装的）就什么都不做。
+pub(super) fn record_copy(from: &Path, to: &Path, agent: AgentId) {
+    let mut lock = load_lock();
+    let (from, to) = (from.display().to_string(), to.display().to_string());
+    let found = lock
+        .skills
+        .iter()
+        .find_map(|(slug, places)| places.get(&from).map(|entry| (slug.clone(), entry.clone())));
+    let Some((slug, entry)) = found else { return };
+    lock.skills.entry(slug).or_default().insert(to, LockEntry { agent, ..entry });
+    if let Err(error) = save_lock(&lock) {
+        log::warn!("[PONTEX] 记不下复制过去的技能: {error}");
+    }
+}
+
 fn site_id(id: AgentId) -> &'static str {
     id.key()
 }
@@ -179,7 +225,7 @@ fn skills_dir(id: AgentId) -> Result<PathBuf, String> {
     super::upstream::skills_dir(id)
 }
 
-async fn fetch(url: &str, limit: usize, seconds: u64) -> Result<Vec<u8>, &'static str> {
+pub(super) async fn fetch(url: &str, limit: usize, seconds: u64) -> Result<Vec<u8>, &'static str> {
     let client = super::key::client_for(url).map_err(|_| "NETWORK")?;
     let mut response = client
         .get(url)
@@ -377,6 +423,23 @@ impl Ready {
         &self.manifest.slug
     }
 
+    pub fn id(&self) -> &str {
+        &self.manifest.id
+    }
+
+    pub fn dir(&self) -> &str {
+        &self.manifest.dir
+    }
+
+    pub fn title(&self) -> &str {
+        &self.manifest.title
+    }
+
+    /// 解开后的总字节数。
+    pub fn bytes(&self) -> u64 {
+        self.files.values().map(|f| f.len() as u64).sum()
+    }
+
     fn tree(&self) -> String {
         let sums: BTreeMap<String, String> =
             self.files.iter().map(|(k, v)| (k.clone(), hex(v))).collect();
@@ -462,8 +525,8 @@ impl Ready {
                 })
                 .cloned()
                 .collect(),
-            safety_note: self.manifest.safety_note.clone(),
             targets,
+            collections: self.manifest.collections.clone(),
         }
     }
 
@@ -585,7 +648,7 @@ fn save_lock(lock: &Lock) -> Result<(), String> {
 }
 
 /// 备份放在自己的数据目录，不放在技能目录里：放那里会被 Agent 当成另一个技能加载。
-fn backup_dir(agent: AgentId, dir: &Path) -> Result<PathBuf, String> {
+pub(super) fn backup_dir(agent: AgentId, dir: &Path) -> Result<PathBuf, String> {
     let root = super::upstream::device_dir().join("skill-backups").join(agent.key());
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();

@@ -206,6 +206,12 @@ export interface ToolSkill {
   name: string;
   description: string;
   on: AgentId[];
+  /** 从 PonteX Skills 装的才有。 */
+  id: string | null;
+  version: string | null;
+  collections: { id: string; slug: string; title: string }[];
+  /** 最近一次装好或更新的时间（Unix 秒）。 */
+  added: number | null;
 }
 
 export interface ToolMcp {
@@ -215,8 +221,76 @@ export interface ToolMcp {
   on: AgentId[];
 }
 
+/** 技能合集的成员（网站合集清单里的一项）。 */
+export interface CollectionMember {
+  slug: string;
+  id: string;
+  dir: string;
+  role: string;
+  note: string;
+  entry: boolean;
+  optional: boolean;
+  optionalNote: string | null;
+  version: string;
+}
+
+/** 合集清单：名字、顺序、开场白。 */
+export interface CollectionInfo {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  flow: boolean;
+  start: string | null;
+  members: CollectionMember[];
+}
+
+export interface CollectionMemberPreview extends CollectionMember {
+  title: string;
+  preview: SkillPreview | null;
+  /** 在这些 Agent 里停用着。 */
+  disabled_in: AgentId[];
+  error: string | null;
+}
+
+export interface CollectionPreview extends Omit<CollectionInfo, "members"> {
+  members: CollectionMemberPreview[];
+}
+
+export interface CollectionMemberResult {
+  slug: string;
+  installed: SkillInstalled[];
+  error: string | null;
+}
+
+/** AI 工具箱里的合集行。 */
+export interface ToolGroup {
+  id: string;
+  slug: string;
+  title: string;
+  flow: boolean;
+  members: {
+    id: string;
+    slug: string;
+    title: string;
+    role: string;
+    optional: boolean;
+    /** 技能文件夹名；null 是没装。 */
+    dir: string | null;
+    on: AgentId[];
+    /** 也在这些合集里。 */
+    also: string[];
+  }[];
+  missing: string[];
+  outdated: string[];
+}
+
+/** 网页来的安装请求。`focus`：只勾这几个成员（补齐、更新时）。 */
+export type Pending = { kind: "skill"; slug: string } | { kind: "collection"; slug: string; focus?: string[] };
+
 export interface Toolbox {
   skills: ToolSkill[];
+  groups: ToolGroup[];
   skill_agents: AgentId[];
   mcps: ToolMcp[];
   mcp_agents: AgentId[];
@@ -282,8 +356,9 @@ export interface SkillPreview {
   file_count: number;
   bytes: number;
   scripts: string[];
-  safety_note: string | null;
   targets: SkillTarget[];
+  /** 属于哪些合集（合集的 id）。 */
+  collections: string[];
 }
 
 export interface SkillInfo {
@@ -325,11 +400,20 @@ export const api = {
   setPrefs: (prefs: Prefs) => invoke<void>("px_set_prefs", { prefs }),
   autostart: (enable: boolean | null) =>
     invoke<boolean>("px_autostart", { enable }),
-  open: (target: string, agent?: AgentId) =>
-    invoke<void>("px_open", { target, agent: agent ?? null }),
+  open: (target: string, agent?: AgentId, query?: string) =>
+    invoke<void>("px_open", { target, agent: agent ?? null, query: query ?? null }),
   diagnose: () => invoke<string>("px_diagnose"),
   retry: () => invoke<void>("px_retry"),
-  pendingSkill: () => invoke<string | null>("px_pending_skill"),
+  /** 取下一个排着的安装请求。 */
+  pendingNext: () => invoke<Pending | null>("px_pending_next"),
+  collectionInfo: (slug: string) => invoke<CollectionInfo>("px_collection_info", { slug }),
+  collectionPrepare: (slug: string) => invoke<CollectionPreview>("px_collection_prepare", { slug }),
+  collectionCommit: (slug: string, agents: AgentId[], members: string[]) =>
+    invoke<CollectionMemberResult[]>("px_collection_commit", { slug, agents, members }),
+  /** 后台把本机缓存的合集清单换新；有变化返回 true。 */
+  collectionRefresh: (slugs: string[]) => invoke<boolean>("px_collection_refresh", { slugs }),
+  collectionToggle: (id: string, agent: AgentId, enabled: boolean) =>
+    invoke<void>("px_collection_toggle", { id, agent, enabled }),
   skillInfo: (slug: string) => invoke<SkillInfo>("px_skill_info", { slug }),
   skills: () => invoke<SkillOwned[]>("px_skills"),
   skillPrepare: (slug: string) =>
@@ -384,3 +468,5 @@ export const onUpdate = (handler: (version: string) => void) =>
   listen<string>("px://update", (event) => handler(event.payload));
 export const onSkill = (handler: () => void) =>
   listen("px://skill", () => handler());
+export const onLinkUnknown = (handler: () => void) =>
+  listen("px://link-unknown", () => handler());

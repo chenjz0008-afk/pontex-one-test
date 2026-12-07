@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::agents::AgentId;
 use super::upstream;
@@ -27,6 +27,69 @@ pub struct Skill {
     pub description: String,
     /// 已启用的 Agent。
     pub on: Vec<AgentId>,
+    /// 从 PonteX Skills 装的：`pontex.json` 里的 id、版本、属于哪些合集。别处来的技能没有。
+    pub id: Option<String>,
+    pub version: Option<String>,
+    pub collections: Vec<CollectionRef>,
+    /// 最近一次装好（或更新）的时间，Unix 秒：各 Agent 里 SKILL.md 的修改时间取最晚的。
+    /// 工具箱「最近安装在前」用它；用了多少次我们不知道，也不去读 Agent 的对话记录。
+    pub added: Option<u64>,
+}
+
+/// 技能属于的一个合集。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CollectionRef {
+    pub id: String,
+    pub slug: String,
+    /// 新包里写着；旧包里只有 id 时为空。
+    pub title: String,
+}
+
+/// 技能文件夹里的 `pontex.json`：只认这几个字段。
+#[derive(Debug, Default, Deserialize)]
+struct Marker {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    collections: Vec<MarkerCollection>,
+}
+
+/// 新包写成 `{ id, slug, title }`；只写 id 字符串也认。
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum MarkerCollection {
+    Full {
+        id: String,
+        #[serde(default)]
+        slug: String,
+        #[serde(default)]
+        title: String,
+    },
+    Id(String),
+}
+
+const COLLECTION_PREFIX: &str = "@pontex/collections/";
+
+fn marker(dir: &Path) -> Option<Marker> {
+    let bytes = std::fs::read(dir.join("pontex.json")).ok()?;
+    serde_json::from_slice::<Marker>(&bytes).ok().filter(|m| !m.id.is_empty())
+}
+
+fn collection_refs(marker: &Marker) -> Vec<CollectionRef> {
+    marker
+        .collections
+        .iter()
+        .filter_map(|c| {
+            let (id, slug, title) = match c {
+                MarkerCollection::Full { id, slug, title } => (id.clone(), slug.clone(), title.clone()),
+                MarkerCollection::Id(id) => (id.clone(), String::new(), String::new()),
+            };
+            let slug = if slug.is_empty() { id.strip_prefix(COLLECTION_PREFIX)?.to_string() } else { slug };
+            (id == format!("{COLLECTION_PREFIX}{slug}") && super::links::valid_slug(&slug)).then_some(CollectionRef { id, slug, title })
+        })
+        .collect()
 }
 
 fn live_root(agent: AgentId) -> Option<PathBuf> {
@@ -72,6 +135,12 @@ fn read_meta(dir: &Path) -> Option<(String, String)> {
     Some((name, description))
 }
 
+/// SKILL.md 的修改时间（Unix 秒）。启用、停用是整个文件夹挪地方，不改它；装、更新会重写它。
+fn modified(dir: &Path) -> Option<u64> {
+    let time = std::fs::metadata(dir.join("SKILL.md")).ok()?.modified().ok()?;
+    time.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs())
+}
+
 fn skill_dirs(root: &Path) -> Vec<(String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
@@ -100,13 +169,19 @@ pub fn list(agents: &[AgentId]) -> Vec<Skill> {
         {
             let entry = found.entry(dir.clone()).or_insert_with(|| {
                 let (name, description) = read_meta(&path).unwrap_or_default();
+                let mark = marker(&path);
                 Skill {
                     name: if name.is_empty() { dir.clone() } else { name },
                     description,
                     dir,
                     on: Vec::new(),
+                    id: mark.as_ref().map(|m| m.id.clone()),
+                    version: mark.as_ref().map(|m| m.version.clone()).filter(|v| !v.is_empty()),
+                    collections: mark.as_ref().map(collection_refs).unwrap_or_default(),
+                    added: None,
                 }
             });
+            entry.added = entry.added.max(modified(&path));
             if enabled && !entry.on.contains(&agent) {
                 entry.on.push(agent);
             }
@@ -145,7 +220,9 @@ pub fn toggle(dir: &str, agent: AgentId, enabled: bool) -> Result<(), String> {
             .flatten()
             .find(|p| p.join("SKILL.md").is_file())
             .ok_or("SKILL_MISSING")?;
-        copy_dir(&source, &live)
+        copy_dir(&source, &live)?;
+        super::skills::record_copy(&source, &live, agent);
+        Ok(())
     } else {
         if !live.exists() && std::fs::symlink_metadata(&live).is_err() {
             return Ok(());
@@ -155,6 +232,24 @@ pub fn toggle(dir: &str, agent: AgentId, enabled: bool) -> Result<(), String> {
         }
         move_dir(&live, &off)
     }
+}
+
+/// 在这个 Agent 里停用着的、`pontex.json` 的 id 是 `id` 的技能文件夹（改名装成 `xxx-pontex` 的也认）。
+pub fn disabled_copies(id: &str, agent: AgentId) -> Vec<PathBuf> {
+    skill_dirs(&off_root(agent))
+        .into_iter()
+        .map(|(_, path)| path)
+        .filter(|path| marker(path).is_some_and(|m| m.id == id))
+        .collect()
+}
+
+/// 这个技能要在这个 Agent 里重新装：停用着的旧版挪进备份，不留一新一旧两份。
+pub fn retire_disabled(id: &str, agent: AgentId) -> Result<(), String> {
+    for path in disabled_copies(id, agent) {
+        let aside = super::skills::backup_dir(agent, &path)?;
+        move_dir(&path, &aside)?;
+    }
+    Ok(())
 }
 
 fn remove(path: &Path) -> Result<(), String> {
@@ -249,5 +344,43 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("notes")).unwrap();
         let dirs: Vec<String> = skill_dirs(tmp.path()).into_iter().map(|d| d.0).collect();
         assert_eq!(dirs, vec!["pdf".to_string()]);
+    }
+
+    #[test]
+    fn install_time_follows_skill_md_not_moves() {
+        let tmp = tempfile::tempdir().unwrap();
+        skill(tmp.path(), "pdf", "x");
+        let before = modified(&tmp.path().join("pdf")).expect("有 SKILL.md 就有时间");
+        // 停用 = 整个文件夹挪走：时间不变（不会因为开关一下就跑到「最近安装」最前面）
+        let off = tmp.path().join("off");
+        std::fs::create_dir_all(&off).unwrap();
+        std::fs::rename(tmp.path().join("pdf"), off.join("pdf")).unwrap();
+        assert_eq!(modified(&off.join("pdf")), Some(before));
+        assert_eq!(modified(&tmp.path().join("missing")), None);
+    }
+
+    #[test]
+    fn collections_are_read_from_pontex_json_old_and_new_shapes() {
+        let tmp = tempfile::tempdir().unwrap();
+        skill(tmp.path(), "pontex-drama-edit", "剪辑");
+        std::fs::write(
+            tmp.path().join("pontex-drama-edit/pontex.json"),
+            r#"{"id":"@pontex/pontex-drama-edit","version":"1.0","collections":[
+                {"id":"@pontex/collections/ai-drama","slug":"ai-drama","title":"AI 短剧"},
+                "@pontex/collections/other",
+                "@evil/collections/x",
+                {"id":"@pontex/collections/a","slug":"b","title":"对不上"}
+            ]}"#,
+        )
+        .unwrap();
+        let mark = marker(&tmp.path().join("pontex-drama-edit")).unwrap();
+        let refs = collection_refs(&mark);
+        assert_eq!(refs, vec![
+            CollectionRef { id: "@pontex/collections/ai-drama".into(), slug: "ai-drama".into(), title: "AI 短剧".into() },
+            CollectionRef { id: "@pontex/collections/other".into(), slug: "other".into(), title: String::new() },
+        ]);
+        // 没有 pontex.json、或者 id 是空的：不是 PonteX Skills 装的
+        skill(tmp.path(), "pdf", "x");
+        assert!(marker(&tmp.path().join("pdf")).is_none());
     }
 }

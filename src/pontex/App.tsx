@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, onInstall, onSkill, onState, onUpdate, type AgentId, type Snapshot, type StatusCode, type View } from "./api";
+import { api, onInstall, onLinkUnknown, onSkill, onState, onUpdate, type AgentId, type Pending, type Snapshot, type StatusCode, type View } from "./api";
 import { pickLanguage, reason, type T } from "./i18n";
 import { COMMAND } from "./Install";
 import { applyTheme } from "./theme";
 import { Connect } from "./Connect";
 import { Home } from "./Home";
 import { Settings } from "./Settings";
-import { Toolbox } from "./Toolbox";
+import { Toolbox, type Reveal } from "./Toolbox";
 import { UpdateDialog } from "./Update";
 import { SkillDialog } from "./Skill";
+import { CollectionDialog } from "./Collection";
 import { Fatal } from "./Fatal";
 import { Brand, Button, ToastProvider, useToast } from "./ui";
 
@@ -19,21 +20,29 @@ const isMac = navigator.userAgent.includes("Mac");
 export function App() {
   const [view, setView] = useState<View | null>(null);
   const [page, setPage] = useState<Page>("home");
-  const [skill, setSkill] = useState<string | null>(null);
+  // 网页来的安装请求一次只开一个窗口；关掉后自动取下一个（排队在后台）。
+  const [request, setRequest] = useState<Pending | null>(null);
+  const showing = useRef(false);
+  showing.current = request !== null;
+  const next = useCallback(() => {
+    if (!showing.current) void api.pendingNext().then((found) => found && !showing.current && setRequest(found));
+  }, []);
   const [toolboxTab, setToolboxTab] = useState<"skills" | "mcp">("skills");
+  // 装好后「在 AI 工具箱里查看」：工具箱拿到最新列表后滚到它、闪一下。
+  const [reveal, setReveal] = useState<Reveal | null>(null);
+  const clearReveal = useCallback(() => setReveal(null), []);
   const [showUpdate, setShowUpdate] = useState(false);
 
   useEffect(() => {
     let alive = true;
-    const pull = () => void api.pendingSkill().then((slug) => alive && slug && setSkill(slug));
     const subscriptions = [
-      onState((next) => alive && setView(next)),
-      onSkill(pull),
+      onState((found) => alive && setView(found)),
+      onSkill(() => alive && next()),
       // 新版本下好了：后台已经把主窗口叫出来，这里弹「有新版本」窗口。
       onUpdate(() => alive && setShowUpdate(true)),
     ];
-    void api.snapshot().then((next) => alive && setView(next));
-    pull();
+    void api.snapshot().then((found) => alive && setView(found));
+    next();
     const focus = () => void api.refresh().catch(() => undefined);
     window.addEventListener("focus", focus);
     return () => {
@@ -41,7 +50,18 @@ export function App() {
       window.removeEventListener("focus", focus);
       subscriptions.forEach((s) => void s.then((off) => off()));
     };
+  }, [next]);
+  // 不认识的链接 →「检查更新」：去设置页，顺手查一次，有新版直接弹出更新窗口。
+  const checkUpdate = useCallback(() => {
+    setPage("settings");
+    void api.updateCheck().then((found) => found.state === "ready" && setShowUpdate(true)).catch(() => undefined);
   }, []);
+  // 关掉一个窗口：排着的下一个接着出来。
+  const close = useCallback(() => {
+    showing.current = false;
+    setRequest(null);
+    next();
+  }, [next]);
 
   const snapshot = view?.kind === "ready" ? view.snapshot : null;
   const t = useMemo(() => pickLanguage(snapshot?.prefs.language), [snapshot?.prefs.language]);
@@ -91,21 +111,51 @@ export function App() {
         </div>
       </header>
       <main>
-        <Body view={view} snapshot={snapshot} t={t} page={page} setPage={go} onboarding={onboarding} toolboxTab={toolboxTab} onToolboxTab={setToolboxTab} />
+        <Body
+          view={view}
+          snapshot={snapshot}
+          t={t}
+          page={page}
+          setPage={go}
+          onboarding={onboarding}
+          toolboxTab={toolboxTab}
+          onToolboxTab={setToolboxTab}
+          onCollection={(slug, focus) => setRequest({ kind: "collection", slug, focus })}
+          reveal={reveal}
+          onRevealed={clearReveal}
+        />
       </main>
       {snapshot && <UpdatedToast snapshot={snapshot} t={t} />}
       {snapshot && <Announcements snapshot={snapshot} t={t} />}
+      <UnknownLinks t={t} onCheck={checkUpdate} />
       {showUpdate && snapshot?.update.state === "ready" && (
         <UpdateDialog update={snapshot.update} t={t} onClose={() => setShowUpdate(false)} />
       )}
-      {skill && snapshot && (
+      {request?.kind === "skill" && snapshot && (
         <SkillDialog
-          key={skill}
-          slug={skill}
+          key={`skill:${request.slug}`}
+          slug={request.slug}
           t={t}
-          onClose={() => setSkill(null)}
+          onClose={close}
           onManage={() => {
-            setSkill(null);
+            close();
+            setReveal({ kind: "skill", slug: request.slug });
+            setToolboxTab("skills");
+            go("toolbox");
+          }}
+          onCollection={(slug) => setRequest({ kind: "collection", slug })}
+        />
+      )}
+      {request?.kind === "collection" && snapshot && (
+        <CollectionDialog
+          key={`collection:${request.slug}:${request.focus?.join() ?? ""}`}
+          slug={request.slug}
+          focus={request.focus}
+          t={t}
+          onClose={close}
+          onManage={() => {
+            close();
+            setReveal({ kind: "collection", slug: request.slug });
             setToolboxTab("skills");
             go("toolbox");
           }}
@@ -177,6 +227,16 @@ function Announcements({ snapshot, t }: { snapshot: Snapshot; t: T }) {
   return null;
 }
 
+/** 网页比这个版本新、发来了不认识的链接：说一声该更新了。链接内容不显示。 */
+function UnknownLinks({ t, onCheck }: { t: T; onCheck: () => void }) {
+  const toast = useToast();
+  useEffect(() => {
+    const off = onLinkUnknown(() => toast({ bad: true, text: t.linkUnknown, actions: [{ label: t.checkUpdate, run: onCheck }] }));
+    return () => void off.then((stop) => stop());
+  }, [t, toast, onCheck]);
+  return null;
+}
+
 function Body(props: {
   view: View | null;
   snapshot: Snapshot | null;
@@ -186,6 +246,9 @@ function Body(props: {
   onboarding: boolean;
   toolboxTab: "skills" | "mcp";
   onToolboxTab: (tab: "skills" | "mcp") => void;
+  onCollection: (slug: string, focus: string[]) => void;
+  reveal: Reveal | null;
+  onRevealed: () => void;
 }) {
   const { view, snapshot, t, page, setPage, onboarding } = props;
   if (!view) return <p className="center muted">{t.checking}</p>;
@@ -194,6 +257,17 @@ function Body(props: {
   if (page === "settings") return <Settings snapshot={snapshot} t={t} onConnect={() => setPage("connect")} />;
   if (page === "connect" || onboarding || !snapshot.connected)
     return <Connect snapshot={snapshot} t={t} onDone={() => setPage("home")} />;
-  if (page === "toolbox") return <Toolbox snapshot={snapshot} t={t} tab={props.toolboxTab} onTab={props.onToolboxTab} />;
+  if (page === "toolbox")
+    return (
+      <Toolbox
+        snapshot={snapshot}
+        t={t}
+        tab={props.toolboxTab}
+        onTab={props.onToolboxTab}
+        onCollection={props.onCollection}
+        reveal={props.reveal}
+        onRevealed={props.onRevealed}
+      />
+    );
   return <Home snapshot={snapshot} t={t} />;
 }

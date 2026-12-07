@@ -6,6 +6,7 @@
 pub mod agents;
 mod autostart;
 mod baseline;
+mod collections;
 mod diagnose;
 pub mod consts;
 pub mod core;

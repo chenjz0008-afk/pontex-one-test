@@ -32,7 +32,7 @@ export function Settings({ snapshot, t, onConnect }: { snapshot: Snapshot; t: T;
         )}
       </Group>
       <Group title={t.appearanceSection}>
-        <Item label={t.appearance} hint={t.themeHints[snapshot.prefs.theme ?? "auto"]}>
+        <Item label={t.appearance}>
           <Appearance value={snapshot.prefs.theme} t={t} onChange={(theme) => save({ theme })} />
         </Item>
         <Item label={t.language} htmlFor="px-language">
