@@ -192,7 +192,10 @@ input[type="checkbox"]:not([role="switch"]):checked { border-color: var(--brand)
 /* 单选的圆点用内描边挖出来：品牌紫底 + 一圈 surface 色的内阴影，任何缩放下都是正圆 */
 input[type="radio"]:checked { border-color: var(--brand); background-color: var(--brand); box-shadow: inset 0 0 0 3.5px var(--surface); }
 input[type="radio"]:checked:focus-visible { box-shadow: inset 0 0 0 3.5px var(--surface), var(--ring); }
-input[type="checkbox"]:not([role="switch"]):disabled, input[type="radio"]:disabled { opacity: .45; }
+/* 禁用：空框保持实线、填一层浅底，一眼看得出「这里有个框、但现在点不了」；
+   只整体调淡会和浅灰描边叠在一起，白底上几乎看不见（0.13.1 冒烟截图里就是这样） */
+input[type="checkbox"]:not([role="switch"]):disabled, input[type="radio"]:disabled { background-color: var(--bg); }
+input[type="checkbox"]:not([role="switch"]):checked:disabled, input[type="radio"]:checked:disabled { background-color: var(--brand); opacity: .5; }
 .detail { padding: 4px 16px 18px 64px; font-size: 13px; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 10px 20px; margin: 0; }
 dt { color: var(--ink-2); }
