@@ -1,5 +1,8 @@
 # PonteX One 工程说明
 
+长期分支 `pontex/main`。接手先读 `pontex/HANDOFF.md`；和文档站、技能站的关系，发版顺序：`pontex/仓库与发布.md`；命令：`pontex/RUNBOOK.md`。
+
+
 - `src-tauri/src/pontex/`：Core。只有 `upstream.rs` 允许引用上游代码（`architecture.rs` 测试强制）。
 - `src/pontex/`：界面，Rust 状态的投影。
 - `src-tauri/pontex/`：覆盖层（标识、版本、图标、DMG、plist）。产品版本只在 `tauri.pontex.json`。

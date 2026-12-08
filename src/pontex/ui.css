@@ -29,6 +29,9 @@
   --one: #7459D9;
   /* 浮在页面上的（提示、弹出层）：浅色同底色，深色提亮一档才分得出层次 */
   --raise: #fff;
+  --line-hover: #bdbdbd;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23666666' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+  --check-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3.75 8.25 2.75 2.75 5.75-6'/%3E%3C/svg%3E");
   color-scheme: light;
   font: 13.5px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -62,6 +65,8 @@
   --mk3: #7a64f0;
   --one: #a596ff;
   --raise: #1f1f1f;
+  --line-hover: #4a4a4a;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23a1a1a1' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
 }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; }
@@ -173,14 +178,39 @@ section.hero { padding-top: 48px; }
 .segment button:disabled:not(.on) { opacity: .45; }
 .pick { display: flex; align-items: center; gap: 14px; padding: 12px 16px; min-height: 64px; }
 .compact .pick { min-height: 52px; padding: 8px 14px; }
-input[type="checkbox"] { accent-color: var(--brand); width: 16px; height: 16px; flex: none; margin: 0; }
+/* 复选框、单选：系统外观关掉，自己画。不关的话 macOS 上是 Aqua 灰框、Windows（WebView2）上是另一套，
+   两个系统长得不一样，也和文档站、技能站对不上。勾和箭头是 data URI（用不了 currentColor），按主题各备一份 */
+input[type="checkbox"]:not([role="switch"]), input[type="radio"] {
+  appearance: none; -webkit-appearance: none; flex: none; width: 16px; height: 16px; margin: 0;
+  border: 1px solid var(--line-2); background: var(--surface) center / 12px 12px no-repeat;
+  cursor: pointer; transition: background-color .15s, border-color .15s, box-shadow .15s;
+}
+input[type="checkbox"]:not([role="switch"]) { border-radius: 4px; }
+input[type="radio"] { border-radius: 50%; }
+input[type="checkbox"]:not([role="switch"]):hover:not(:disabled), input[type="radio"]:hover:not(:disabled) { border-color: var(--line-hover); }
+input[type="checkbox"]:not([role="switch"]):checked { border-color: var(--brand); background-color: var(--brand); background-image: var(--check-mark); }
+/* 单选的圆点用内描边挖出来：品牌紫底 + 一圈 surface 色的内阴影，任何缩放下都是正圆 */
+input[type="radio"]:checked { border-color: var(--brand); background-color: var(--brand); box-shadow: inset 0 0 0 3.5px var(--surface); }
+input[type="radio"]:checked:focus-visible { box-shadow: inset 0 0 0 3.5px var(--surface), var(--ring); }
+input[type="checkbox"]:not([role="switch"]):disabled, input[type="radio"]:disabled { opacity: .45; }
 .detail { padding: 4px 16px 18px 64px; font-size: 13px; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 10px 20px; margin: 0; }
 dt { color: var(--ink-2); }
 dd { margin: 0; min-width: 0; user-select: text; -webkit-user-select: text; }
 dd small { display: block; color: var(--ink-3); }
 .path, code { font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
-select { height: 32px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--surface); padding: 0 10px; max-width: 100%; }
+/* 下拉：只换合上时的样子，弹出的菜单仍是系统的（键盘、读屏、输入法都不用自己重做）。
+   不写 appearance: none 的话 macOS 上就是那个灰底上下双箭头的系统弹出按钮 */
+select {
+  appearance: none; -webkit-appearance: none; height: 32px; max-width: 100%; padding: 0 30px 0 10px;
+  border-radius: 6px; border: 1px solid var(--line-2);
+  background: var(--surface) var(--chevron) no-repeat right 9px center / 14px 14px;
+  text-overflow: ellipsis; white-space: nowrap; cursor: pointer; transition: border-color .15s;
+}
+select:hover:not(:disabled) { border-color: var(--line-hover); }
+select:disabled { opacity: .55; }
+/* Windows 的 WebView2 把 <option> 画在下拉自己的底色上，深色下要写死，不然可能白底白字 */
+select option { background-color: var(--raise); color: var(--ink); }
 
 fieldset { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); margin: 34px 0 0; padding: 0; min-width: 0; position: relative; }
 legend { float: left; position: absolute; top: -24px; left: 2px; padding: 0; font-size: 12px; color: var(--ink-2); font-weight: 550; }
@@ -244,7 +274,6 @@ code.block { display: block; margin-top: 4px; padding: 6px 8px; border-radius: 6
 .fatal-dot { fill: var(--warn); }
 
 /* 安装时 Codex 选桌面版还是命令行 */
-input[type="radio"] { accent-color: var(--brand); width: 16px; height: 16px; flex: none; margin: 0; }
 .pick:has(input:disabled) { opacity: 0.55; }
 .tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 4px; background: var(--brand-soft); color: var(--sel-ink); font-size: 11px; font-weight: 600; line-height: 18px; vertical-align: 1px; }
 

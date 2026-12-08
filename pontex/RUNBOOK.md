@@ -1,6 +1,6 @@
 # PonteX One 发布与事故手册
 
-只写会用到的命令。原理见 `tools/publish.mjs`、`src-tauri/src/pontex/update.rs` 开头的注释。
+三个仓库的关系和端到端顺序见 `pontex/仓库与发布.md`。这里只写会用到的命令。原理见 `tools/publish.mjs`、`src-tauri/src/pontex/update.rs` 开头的注释。
 
 ## 密钥在哪（丢了无法补救，务必另有加密备份）
 
@@ -12,7 +12,7 @@
 
 ## 发一个版本
 
-1. 改 `src-tauri/pontex/tauri.pontex.json` 的 `version`，提交。
+1. 在 `pontex/main` 上改 `src-tauri/pontex/tauri.pontex.json` 的 `version`，提交。
 2. 同步到测试仓库并打包：`node tools/snapshot.mjs <测试仓库目录> --tag pontex-v<版本> --push`。
 3. 打包完成后跑冒烟：`node tools/snapshot.mjs <测试仓库目录> --tag pontex-smoke-<n> --push`。
    改了安装 / 更新相关代码，再加 `--tag pontex-update-e2e-<n>`、`--tag pontex-e2e-<n>`。
@@ -20,7 +20,8 @@
 5. 写 3–5 条更新说明（用户在「有新版本」窗口里看到，一行一条），然后：
    `node tools/publish.mjs <资产目录> --notes 说明.md --smoke <报告目录> --rollout 10`
 6. 一两天没问题：`node tools/publish.mjs rollout 100`。
-7. 官网：`docs-pontex/config/pontex-one.json` 的 `release` 换成新的 `latest.json`，部署。
+7. 官网：`docs-pontex/config/pontex-one.json` 的 `release` 换成新的 `latest.json`，提交到 `main`，部署。
+8. 技能站要用新能力的（比如合集链接）：打开 `skills_pontex/config/site.json` 里对应的开关，部署。旧版 One 没反应时页面必须给下载链接，不能叫人「检查更新」。
 
 `publish.mjs` 自己保证：只发冒烟测试过、哈希一致的包；本机签名，从公网拉回来核对签名后才切换清单；版本目录不可变。
 
