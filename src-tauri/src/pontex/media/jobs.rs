@@ -372,17 +372,33 @@ fn drop_default_format(media: &Media, id: &str, body: &mut Body) -> bool {
 /// 从同步生成的回复里取出成品存好。
 async fn deliver(media: &Media, gw: &Gateway, id: &str, payload: Payload) -> Result<(), String> {
     record_cost(media, gw, id).await;
-    match media.jobs.get(id).ok_or("记录不见了")?.kind {
+    let generation = media.jobs.get(id).ok_or("记录不见了")?;
+    let result = match generation.kind {
         Kind::Speech => deliver_speech(media, id, payload),
         Kind::Music => deliver_music(media, gw, id, payload).await,
         Kind::Transcript => deliver_transcript(media, id, payload),
         _ => deliver_images(media, gw, id, payload).await,
+    };
+    // 网关在转给模型之前就扣了费，回复里没有成品时不一定退：照实际扣的说，不笼统说「不收费」。
+    result.map_err(|error| match error.starts_with(NOTHING) {
+        true => format!("{error}{}", empty_charge(generation.cost)),
+        false => error,
+    })
+}
+
+/// 回复里没有成品时的说法都以它开头。
+const NOTHING: &str = "没有拿到";
+
+fn empty_charge(cost: Option<f64>) -> String {
+    match cost.filter(|c| *c > 0.0) {
+        Some(cost) => format!("这次扣了 ◆{}，以控制台的请求明细为准；可以重试，费用有疑问请联系客服。", super::handlers::money(cost)),
+        None => "这次没有扣费，可以直接重试。".into(),
     }
 }
 
 /// 出图的回复：JSON，`data` 里每一项是一张图（b64_json 或链接）。
 async fn deliver_images(media: &Media, gw: &Gateway, id: &str, payload: Payload) -> Result<(), String> {
-    const EMPTY: &str = "没有拿到图片，失败的不收费，可以直接重试。";
+    const EMPTY: &str = "没有拿到图片。";
     let generation = media.jobs.get(id).ok_or("记录不见了")?;
     let body = payload.json().ok_or(EMPTY)?;
     let mut files = Vec::new();
@@ -405,7 +421,7 @@ async fn deliver_images(media: &Media, gw: &Gateway, id: &str, payload: Payload)
 
 /// 配音的回复就是音频本身。
 fn deliver_speech(media: &Media, id: &str, payload: Payload) -> Result<(), String> {
-    const EMPTY: &str = "没有拿到配音，失败的不收费，可以直接重试。";
+    const EMPTY: &str = "没有拿到配音。";
     let generation = media.jobs.get(id).ok_or("记录不见了")?;
     if payload.bytes.is_empty() || payload.content_type.contains("json") {
         return Err(EMPTY.into());
@@ -423,7 +439,7 @@ fn deliver_speech(media: &Media, id: &str, payload: Payload) -> Result<(), Strin
 /// 音乐：对话接口的流式回复（音频分片在 `delta.audio.data` 里，歌词在 `delta.content`），
 /// 或音频生成接口的 JSON（`data` 里每项一段）。
 async fn deliver_music(media: &Media, gw: &Gateway, id: &str, payload: Payload) -> Result<(), String> {
-    const EMPTY: &str = "没有拿到音乐，失败的不收费，可以直接重试。";
+    const EMPTY: &str = "没有拿到音乐。";
     let generation = media.jobs.get(id).ok_or("记录不见了")?;
     let mut pieces: Vec<Vec<u8>> = Vec::new();
     let mut words = String::new();
@@ -488,7 +504,7 @@ fn read_stream(bytes: &[u8]) -> Option<(Vec<u8>, String)> {
 
 /// 转写：存下网关的完整回复（JSON，带分段和时间，给剪辑引擎用），文字放进记录直接给 Agent。
 fn deliver_transcript(media: &Media, id: &str, payload: Payload) -> Result<(), String> {
-    const EMPTY: &str = "没有拿到转写结果，失败的不收费，可以直接重试。";
+    const EMPTY: &str = "没有拿到转写结果。";
     let generation = media.jobs.get(id).ok_or("记录不见了")?;
     let body = payload.json().ok_or(EMPTY)?;
     let text = body["text"].as_str().ok_or(EMPTY)?.trim().to_string();
@@ -806,6 +822,15 @@ fn slug(prompt: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_result_says_what_was_really_charged() {
+        assert_eq!(empty_charge(None), "这次没有扣费，可以直接重试。");
+        assert_eq!(empty_charge(Some(0.0)), "这次没有扣费，可以直接重试。");
+        let charged = empty_charge(Some(0.0571));
+        assert!(charged.starts_with("这次扣了 ◆0.0571"), "{charged}");
+        assert!(!charged.contains("不收费"));
+    }
 
     #[test]
     fn names_are_readable_and_never_overwrite() {

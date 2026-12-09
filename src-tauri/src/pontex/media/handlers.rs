@@ -496,7 +496,7 @@ fn line(g: &Generation) -> String {
 }
 
 /// 金额照控制台的写法：4 位小数；不足 ◆0.0001 的小额多显示几位，不显示成 0。
-fn money(amount: f64) -> String {
+pub(super) fn money(amount: f64) -> String {
     if amount > 0.0 && amount < 0.0001 {
         let text = format!("{amount:.8}");
         text.trim_end_matches('0').to_string()
