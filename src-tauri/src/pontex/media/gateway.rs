@@ -201,6 +201,21 @@ impl Gateway {
         }
     }
 
+    /// 这个请求实际扣了多少（◆，和控制台里的数一样，含折扣和按次计费的工具费）。已退回、还查不到时没有。
+    /// 图片、语音、音乐、视频在转发给模型之前就扣定了，所以拿到成品时一定查得到。
+    pub async fn cost(&self, request_id: &str) -> Option<f64> {
+        let response = self.get(&format!("/v1/usage/{request_id}"), 20).await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let body: Value = response.json().await.ok()?;
+        if body["status"].as_str() == Some("refunded") {
+            return None;
+        }
+        let amount = |key: &str| body[key].as_f64().or_else(|| body[key].as_str().and_then(|s| s.parse().ok()));
+        Some(amount("charged_amount")? + amount("tool_charged_amount").unwrap_or(0.0))
+    }
+
     /// 同步生成（图片、配音、音乐、转写）结果不确定时凭请求号取回（网关在客户端断开后照常生成并暂存 24 小时）。
     pub async fn pickup(&self, request_id: &str) -> Pickup {
         let started = Instant::now();

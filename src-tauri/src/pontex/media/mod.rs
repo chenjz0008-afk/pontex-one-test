@@ -31,7 +31,7 @@ pub use setup::MCP_ID;
 /// 1.2.0 下线了没在真实网关上验证过的配音、音乐、转写（只剩图片和视频）：留下的工具名和参数都没变，所以不升主版本号，老脚本出图、出视频照常。
 /// 1.3.0 视频默认带声音、模型不出声音时自动改成无声并说明；没给位置时成品存进 Agent 所在的项目。旧的调用方式照常。
 /// 1.4.0 加回语音转文字（可一次交多段，`timestamps` 要逐字时间）、配音（自带音色表）、音乐（`duration` 做指定长度的整首），在真实网关上测过；
-/// `pontex_list_models` 多了 abilities、voices 和 timed_transcription；这把 Key 没开通某一类时给出 NOT_ENABLED。老的调用方式照常。
+/// `pontex_list_models` 多了 abilities、voices 和 timed_transcription；做完的结果带 cost（这次实际扣的 ◆）；这把 Key 没开通某一类时给出 NOT_ENABLED。老的调用方式照常。
 pub const CONTRACT: &str = "1.4.0";
 
 /// 第一次用的本机端口；被占了就让系统给一个，记下来下次接着用。

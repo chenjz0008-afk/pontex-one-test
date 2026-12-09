@@ -110,6 +110,9 @@ pub struct Generation {
     /// 要告诉 Agent 的事实（比如模型不出声音、已改成无声）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// 这一次实际扣了多少（◆，和控制台一致）。Agent 先试一个再批量时，拿它乘数量报给用户。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<f64>,
     /// 转写出来的文字；音乐带歌词时是歌词。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -134,6 +137,7 @@ impl Generation {
             files: Vec::new(),
             audio: None,
             note: None,
+            cost: None,
             text: None,
             error: None,
             created_at: chrono::Utc::now().timestamp(),
@@ -367,6 +371,7 @@ fn drop_default_format(media: &Media, id: &str, body: &mut Body) -> bool {
 
 /// 从同步生成的回复里取出成品存好。
 async fn deliver(media: &Media, gw: &Gateway, id: &str, payload: Payload) -> Result<(), String> {
+    record_cost(media, gw, id).await;
     match media.jobs.get(id).ok_or("记录不见了")?.kind {
         Kind::Speech => deliver_speech(media, id, payload),
         Kind::Music => deliver_music(media, gw, id, payload).await,
@@ -640,6 +645,14 @@ fn refused_audio(view: &Value) -> bool {
         && view["error"]["message"].as_str().is_some_and(|m| m.to_ascii_lowercase().contains("audio"))
 }
 
+/// 记下这一次扣了多少。查不到不影响交付（费用在控制台的「请求明细」里也看得到）。
+async fn record_cost(media: &Media, gw: &Gateway, id: &str) {
+    let Some(request_id) = media.jobs.get(id).map(|g| g.request_id).filter(|r| !r.is_empty()) else { return };
+    if let Some(cost) = gw.cost(&request_id).await {
+        media.jobs.update(id, |g| g.cost = Some(cost));
+    }
+}
+
 /// 这个请求号有没有扣着费（已退回的不算）。问不到就接着问；半小时还问不到，按扣了处理（宁可请客服核实，也不重复扣）。
 async fn charged(gw: &Gateway, request_id: &str) -> bool {
     for _ in 0..180 {
@@ -689,6 +702,7 @@ async fn poll(media: &Media, gw: &Gateway, id: &str, job: &str) -> Result<(), St
 }
 
 async fn save_video(media: &Media, gw: &Gateway, id: &str, job: &str) -> Result<(), String> {
+    record_cost(media, gw, id).await;
     let generation = media.jobs.get(id).ok_or("记录不见了")?;
     let mut response = gw.get(&format!("/v1/videos/{job}/content"), 30 * 60).await?;
     if !response.status().is_success() {

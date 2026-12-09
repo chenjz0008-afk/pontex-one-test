@@ -773,6 +773,17 @@ async fn fake_gateway() -> String {
             }),
         )
         .route(
+            "/v1/usage/:request_id",
+            get(|axum::extract::Path(request_id): axum::extract::Path<String>| async move {
+                // 出图按 ◆0.03 扣，外加一点工具费；其余的照「已扣费、没有金额」回，看 One 不乱写数。
+                if request_id.starts_with("one-") {
+                    axum::Json(json!({ "request_id": request_id, "status": "charged", "charged_amount": "0.03000000", "tool_charged_amount": "0.00500000" }))
+                } else {
+                    axum::Json(json!({ "request_id": request_id, "status": "charged" }))
+                }
+            }),
+        )
+        .route(
             "/v1/videos/:job/content",
             get(|axum::extract::Path(job): axum::extract::Path<String>| async move {
                 let bytes = if job == "vid_sound" { FAKE_MP4_WITH_SOUND.to_vec() } else { b"fake silent mp4".to_vec() };
@@ -840,6 +851,9 @@ fn a_real_mcp_client_makes_an_image_and_a_video() {
         let png = files[0].as_str().unwrap();
         assert!(png.ends_with(".png") && png.contains("红色气球"), "{png}");
         assert_eq!(fs::read(png).unwrap(), b"\x89PNG fake");
+        // 实际扣了多少跟着结果回来（含工具费），Agent 拿它乘数量报价。
+        let cost = image.structured_content.as_ref().unwrap()["cost"].as_f64().unwrap();
+        assert!((cost - 0.035).abs() < 1e-9, "{cost}");
 
         // 视频默认带声音；Agent 说不要就无声；模型不出声音时按「是不是 Agent 指定的」分别处理。
         let make = |args: Value| {
@@ -1059,6 +1073,10 @@ fn live_media_through_the_real_gateway() {
                     let bytes = fs::read(file).unwrap();
                     assert!(bytes.starts_with(b"ID3") || bytes.first() == Some(&0xFF), "配音不是 mp3");
                     spoken = Some(file.to_string());
+                }
+                // 实际扣了多少跟着结果回来（Agent 拿它报价）。
+                if !data["cost"].as_f64().is_some_and(|c| c > 0.0) {
+                    problems.push(format!("配音的结果里没有扣费金额：{}", data["cost"]));
                 }
             }
             if let (true, Some(file)) = (has("transcription"), &spoken) {

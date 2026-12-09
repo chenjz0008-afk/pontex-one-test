@@ -480,6 +480,9 @@ fn line(g: &Generation) -> String {
             if let Some(note) = &g.note {
                 out.push_str(&format!("\n注意：{note}"));
             }
+            if let Some(cost) = g.cost {
+                out.push_str(&format!("\n这次扣了 ◆{}（和控制台的数一样）。", money(cost)));
+            }
             out
         }
         Status::Failed => format!("{} {what}没有成功：{}", g.id, g.error.as_deref().unwrap_or_default()),
@@ -489,6 +492,16 @@ fn line(g: &Generation) -> String {
             format!("{} 视频正在生成（{}，{sound}），通常 1 到 5 分钟，完成后自动保存到 {}。{note}", g.id, g.model, g.output_dir)
         }
         Status::Running => format!("{} {what}还在进行（{}），完成后自动保存到 {}。", g.id, g.model, g.output_dir),
+    }
+}
+
+/// 金额照控制台的写法：4 位小数；不足 ◆0.0001 的小额多显示几位，不显示成 0。
+fn money(amount: f64) -> String {
+    if amount > 0.0 && amount < 0.0001 {
+        let text = format!("{amount:.8}");
+        text.trim_end_matches('0').to_string()
+    } else {
+        format!("{amount:.4}")
     }
 }
 
@@ -602,6 +615,13 @@ mod tests {
         // 音乐两种类型都算。
         assert_eq!(abilities(&catalog(&[("sfx", "audio")]))["music"], true);
         assert!(not_enabled("配音").starts_with(NOT_ENABLED_HEAD));
+    }
+
+    #[test]
+    fn small_amounts_are_not_shown_as_zero() {
+        assert_eq!(money(0.35), "0.3500");
+        assert_eq!(money(0.0000123), "0.0000123");
+        assert_eq!(money(0.0), "0.0000");
     }
 
     #[test]
