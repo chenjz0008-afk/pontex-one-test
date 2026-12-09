@@ -12,6 +12,7 @@ fn member(slug: &str) -> Member {
         optional: false,
         required: false,
         optional_note: None,
+        checked: true,
         version: "1.0".into(),
     }
 }
@@ -118,6 +119,18 @@ fn an_old_manifest_without_suite_fields_still_reads() {
     }
     let back: Manifest = serde_json::from_value(json).unwrap();
     assert_eq!(back, drama());
+}
+
+#[test]
+fn members_are_checked_unless_the_site_says_otherwise() {
+    let mut json = serde_json::to_value(suite()).unwrap();
+    for m in json["members"].as_array_mut().unwrap() {
+        m.as_object_mut().unwrap().remove("checked");
+    }
+    json["members"][1]["checked"] = serde_json::json!(false);
+    let back: Manifest = serde_json::from_value(json).unwrap();
+    assert!(back.members[0].checked);
+    assert!(!back.members[1].checked);
 }
 
 #[test]

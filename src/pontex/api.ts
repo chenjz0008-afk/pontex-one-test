@@ -245,6 +245,8 @@ export interface CollectionMember {
   /** 必装：套件的导演和它离不开的技能，不能取消。 */
   required: boolean;
   optionalNote: string | null;
+  /** 确认窗里默认勾不勾：可选成员里用得少的写 false（比如剪辑套件里的编剧、美术、摄影）。 */
+  checked: boolean;
   version: string;
 }
 

@@ -127,8 +127,15 @@ pub struct Member {
     pub required: bool,
     #[serde(default)]
     pub optional_note: Option<String>,
+    /// 确认窗里默认勾不勾（只对可选的有意义）。网站不写就是勾着；老网站的清单没有这个字段，照常全勾。
+    #[serde(default = "checked_by_default")]
+    pub checked: bool,
     #[serde(default)]
     pub version: String,
+}
+
+fn checked_by_default() -> bool {
+    true
 }
 
 pub fn check(manifest: &Manifest, slug: &str) -> Result<(), &'static str> {
@@ -285,6 +292,7 @@ fn offer_member(related: &Related) -> Member {
         optional: true,
         required: false,
         optional_note: None,
+        checked: false,
         version: String::new(),
     }
 }

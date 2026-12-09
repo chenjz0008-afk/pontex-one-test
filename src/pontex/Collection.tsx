@@ -46,6 +46,10 @@ function defaultTargets(ready: CollectionMemberPreview[]): AgentId[] {
 export const startOf = (preview: Pick<CollectionPreview, "start" | "genres">, genre?: string | null) =>
   preview.genres?.find((g) => g.id === genre)?.start ?? preview.start;
 
+/** 没写默认不勾的都勾；写了的，本机已经装着（不是新装）时也勾。 */
+export const wanted = (m: CollectionMemberPreview) =>
+  m.checked !== false || (m.preview?.targets.some((x) => x.state.kind !== "new") ?? false);
+
 /**
  * 这一套已经装好了：每个装着、网站验证过的 Agent 上，成员都是最新的（可选的没装不算缺）。
  * 网页上又点了一次（多半是换了片型）时，就不再弹一排「已是最新」的确认窗。新装了一个 Agent、还没有这一套的，照常确认。
@@ -154,12 +158,13 @@ export function CollectionDialog({
         if (!alive) return;
         setPreview(found);
         setAgents(defaultAgents(found.members));
-        // 默认全勾；补齐、更新时只勾那几个；停用着的不勾（尊重停用）；校验失败的不能勾。
+        // 默认全勾，网站写了默认不勾的可选成员除外（已经装着的照常勾，不会被当成要停用）；
+        // 补齐、更新时只勾那几个；停用着的不勾（尊重停用）；校验失败的不能勾。
         // 必装的总是勾着（已是最新的反正不会重装）；推荐搭配默认不勾。
         setPicked(
           new Set(
             found.members
-              .filter((m) => m.preview && (m.required || (focus ? focus.includes(m.slug) : m.disabled_in.length === 0)))
+              .filter((m) => m.preview && (m.required || (focus ? focus.includes(m.slug) : m.disabled_in.length === 0 && wanted(m))))
               .map((m) => m.slug),
           ),
         );

@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { AgentId, CollectionMemberPreview, SkillTarget } from "./api";
-import { alreadyThere, defaultAgents, needsWork, startOf } from "./Collection";
+import { alreadyThere, defaultAgents, needsWork, startOf, wanted } from "./Collection";
 
 const target = (agent: AgentId, kind: SkillTarget["state"]["kind"], over: Partial<SkillTarget> = {}): SkillTarget =>
   ({ agent, label: agent, installed: true, verified: true, state: { kind } as SkillTarget["state"], dir: `/x/${agent}`, ...over });
 
 const member = (slug: string, targets: SkillTarget[]): CollectionMemberPreview => ({
-  slug, id: `@pontex/${slug}`, dir: slug, role: "", note: "", entry: false, optional: false, required: false, optionalNote: null, version: "1.0",
+  slug, id: `@pontex/${slug}`, dir: slug, role: "", note: "", entry: false, optional: false, required: false, optionalNote: null, checked: true, version: "1.0",
   title: slug, disabled_in: [], error: null,
   preview: { slug, title: slug, description: "", version: "1.0", file_count: 1, bytes: 1, scripts: [], targets, collections: [] },
 });
@@ -25,6 +25,15 @@ describe("合集确认窗的默认勾选", () => {
     expect(defaultAgents(members)).toEqual([]);
     expect(needsWork(members[0], ["codex"])).toBe(false);
     expect(needsWork(members[1], ["codex"])).toBe(false);
+  });
+
+  it("网站写了默认不勾的可选成员：新装时不勾，本机已经装着时照常勾", () => {
+    const quiet = (kind: SkillTarget["state"]["kind"]) => ({ ...member("shoot", [target("codex", kind)]), optional: true, checked: false });
+    expect(wanted(quiet("new"))).toBe(false);
+    expect(wanted(quiet("up-to-date"))).toBe(true);
+    expect(wanted(member("edit", [target("codex", "new")]))).toBe(true);
+    // 老网站的清单没有这个字段：照常勾
+    expect(wanted({ ...member("edit", [target("codex", "new")]), checked: undefined as unknown as boolean })).toBe(true);
   });
 
   it("校验失败的成员不影响别的成员", () => {
