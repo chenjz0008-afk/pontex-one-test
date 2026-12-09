@@ -1,5 +1,5 @@
-//! 用已连接的 Key 调网关现有的媒体接口：`/v1/models`、`/v1/images/*`、`/v1/videos`，
-//! 以及 `/v1/results/{请求号}`（断线取件）、`/v1/usage/{请求号}`（有没有扣费）。
+//! 用已连接的 Key 调网关现有的媒体接口：`/v1/models`、`/v1/images/*`、`/v1/videos`、`/v1/audio/*`、
+//! 音乐模型走的 `/v1/chat/completions`，以及 `/v1/results/{请求号}`（断线取件）、`/v1/usage/{请求号}`（有没有扣费）。
 //!
 //! 付费请求从不盲目重发：请求号由我们先定好再发；结果不确定时先查网关认不认这个请求号。
 
@@ -56,6 +56,70 @@ pub enum Pickup {
     Failed(String),
 }
 
+/// 一次请求的请求体：JSON，或上传文件用的表单（转写）。
+#[derive(Clone)]
+pub enum Body {
+    Json(Value),
+    Form { bytes: Vec<u8>, content_type: String },
+}
+
+impl Body {
+    /// JSON 请求体里的某个字段（表单没有）。
+    pub fn json_mut(&mut self) -> Option<&mut Value> {
+        match self {
+            Body::Json(value) => Some(value),
+            Body::Form { .. } => None,
+        }
+    }
+}
+
+/// 上传文件用的 `multipart/form-data`。依赖里的 reqwest 没开 multipart，自己拼。
+pub struct Form {
+    boundary: String,
+    bytes: Vec<u8>,
+}
+
+impl Form {
+    pub fn new() -> Self {
+        Self { boundary: format!("pontex-{}", uuid::Uuid::new_v4().simple()), bytes: Vec::new() }
+    }
+
+    pub fn text(mut self, name: &str, value: &str) -> Self {
+        self.part(name, None, None);
+        self.bytes.extend_from_slice(value.as_bytes());
+        self.bytes.extend_from_slice(b"\r\n");
+        self
+    }
+
+    pub fn file(mut self, name: &str, filename: &str, mime: &str, data: &[u8]) -> Self {
+        self.part(name, Some(filename), Some(mime));
+        self.bytes.extend_from_slice(data);
+        self.bytes.extend_from_slice(b"\r\n");
+        self
+    }
+
+    fn part(&mut self, name: &str, filename: Option<&str>, mime: Option<&str>) {
+        // 文件名只用来让网关认格式：非 ASCII 的换掉，免得各家对编码的认法不一。
+        let file = filename
+            .map(|f| {
+                let safe: String = f.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' }).collect();
+                format!("; filename=\"{safe}\"")
+            })
+            .unwrap_or_default();
+        let head = format!("--{}\r\nContent-Disposition: form-data; name=\"{name}\"{file}\r\n", self.boundary);
+        self.bytes.extend_from_slice(head.as_bytes());
+        if let Some(mime) = mime {
+            self.bytes.extend_from_slice(format!("Content-Type: {mime}\r\n").as_bytes());
+        }
+        self.bytes.extend_from_slice(b"\r\n");
+    }
+
+    pub fn finish(mut self) -> Body {
+        self.bytes.extend_from_slice(format!("--{}--\r\n", self.boundary).as_bytes());
+        Body::Form { content_type: format!("multipart/form-data; boundary={}", self.boundary), bytes: self.bytes }
+    }
+}
+
 pub fn new_request_id() -> String {
     format!("one-{}", uuid::Uuid::new_v4().simple())
 }
@@ -78,15 +142,21 @@ impl Gateway {
     }
 
     pub async fn post(&self, path: &str, body: &Value, request_id: &str, timeout: u64) -> Sent {
-        let sent = self
+        self.send(path, &Body::Json(body.clone()), request_id, timeout).await
+    }
+
+    pub async fn send(&self, path: &str, body: &Body, request_id: &str, timeout: u64) -> Sent {
+        let request = self
             .client
             .post(format!("{}{path}", self.origin))
             .bearer_auth(self.key.expose())
             .header("X-Pontex-Request-Id", request_id)
-            .json(body)
-            .timeout(Duration::from_secs(timeout))
-            .send()
-            .await;
+            .timeout(Duration::from_secs(timeout));
+        let request = match body {
+            Body::Json(value) => request.json(value),
+            Body::Form { bytes, content_type } => request.header("content-type", content_type).body(bytes.clone()),
+        };
+        let sent = request.send().await;
         match sent {
             Ok(response) => Sent::Reply(response),
             Err(error) if error.is_connect() => Sent::Unreached,
@@ -111,6 +181,13 @@ impl Gateway {
             .collect())
     }
 
+    /// 目录里这个配音型号的默认音色（文档：必须写音色的型号带 `default_voice`）；没有时 `None`。
+    pub async fn default_voice(&self, model: &str) -> Option<String> {
+        let response = self.get(&format!("/v1/models/{model}"), 20).await.ok()?;
+        let body: Value = response.json().await.ok()?;
+        body["default_voice"].as_str().filter(|v| !v.is_empty()).map(str::to_string)
+    }
+
     /// 网关对这个请求号记的扣费状态：`None` 是没有这个请求。
     pub async fn usage(&self, request_id: &str) -> Result<Option<String>, String> {
         let response = self.get(&format!("/v1/usage/{request_id}"), 20).await?;
@@ -124,7 +201,7 @@ impl Gateway {
         }
     }
 
-    /// 出图的结果不确定时凭请求号取回（网关在客户端断开后照常生成并暂存 24 小时）。
+    /// 同步生成（图片、配音、音乐、转写）结果不确定时凭请求号取回（网关在客户端断开后照常生成并暂存 24 小时）。
     pub async fn pickup(&self, request_id: &str) -> Pickup {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(30 * 60) {
@@ -194,6 +271,11 @@ impl Rejection {
         self.status == 400 && self.message.contains("always generates audio")
     }
 
+    /// 这个型号不认请求里的音频格式（扣费前就拒了）。
+    pub fn format_unsupported(&self) -> bool {
+        self.reason == "AUDIO_FORMAT_UNSUPPORTED" || (self.status == 400 && self.message.contains("response_format"))
+    }
+
     /// 把拒绝说成 Agent 能照着做的话。
     pub fn explain(&self) -> String {
         let message = &self.message;
@@ -206,7 +288,11 @@ impl Rejection {
             (_, "MODEL_NOT_FOUND" | "MODEL_NOT_AVAILABLE" | "MODEL_AMBIGUOUS") => {
                 "这个模型现在不能用：用 pontex_list_models 看可用的模型，换一个再试。".into()
             }
-            (413, _) => "图片太大，这次不收费：参考图、首帧建议 1 MB 以内，换一张小一点的再试。".into(),
+            (_, "AUDIO_UNSUPPORTED_MEDIA" | "AUDIO_DURATION_MISMATCH") => {
+                "音频文件读不出来，这次不收费。转成 wav、mp3、m4a 或 flac 的标准文件再试。".into()
+            }
+            (_, "AUDIO_TOO_LONG") => format!("音频太长，这次不收费：{message}。切成几段再分别转写。"),
+            (413, _) => "文件太大，这次不收费：参考图、首帧建议 1 MB 以内；要转写的音频切成几段再传。".into(),
             (429, _) => "现在请求太多，稍等一会儿再试。".into(),
             (400..=499, _) => format!("网关没有接受这些参数，这次不收费：{message}。按提示调整后再试。"),
             _ => "PonteX 暂时不可用，这次不收费，稍后再试。".into(),

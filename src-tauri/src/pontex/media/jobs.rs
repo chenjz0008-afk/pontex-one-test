@@ -3,7 +3,7 @@
 //! 记录先落盘再请求网关：One 被关掉、重启后接着查、接着下载。Agent 不再回来问，成品也会存好。
 //!
 //! 两种做法：
-//! - 图片：一问一答。结果不确定时凭请求号到网关取件，只在确定网关没收到时重发；
+//! - 图片、配音、音乐、转写：一问一答。结果不确定时凭请求号到网关取件，只在确定网关没收到时重发；
 //! - 视频：提交任务、轮询、下载。
 
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Notify;
 
-use super::gateway::{self, Gateway, Payload, Pickup, Sent};
+use super::gateway::{self, Body, Gateway, Payload, Pickup, Sent};
 use super::super::upstream;
 use super::Media;
 
@@ -27,6 +27,9 @@ const KEEP: usize = 200;
 pub enum Kind {
     Image,
     Video,
+    Speech,
+    Music,
+    Transcript,
 }
 
 impl Kind {
@@ -34,9 +37,18 @@ impl Kind {
         match self {
             Kind::Image => "图片",
             Kind::Video => "视频",
+            Kind::Speech => "配音",
+            Kind::Music => "音乐",
+            Kind::Transcript => "转写",
         }
     }
 }
+
+/// 同时在做的音频请求最多这么多（转写一次会交几十段）：多了排队，免得撞上限流。
+const AUDIO_SLOTS: usize = 6;
+static AUDIO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(AUDIO_SLOTS);
+/// 被限流（429，网关已退回）时最多排队这么久。
+const QUEUE_LIMIT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -98,6 +110,9 @@ pub struct Generation {
     /// 要告诉 Agent 的事实（比如模型不出声音、已改成无声）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// 转写出来的文字；音乐带歌词时是歌词。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
     pub created_at: i64,
@@ -119,6 +134,7 @@ impl Generation {
             files: Vec::new(),
             audio: None,
             note: None,
+            text: None,
             error: None,
             created_at: chrono::Utc::now().timestamp(),
         }
@@ -222,8 +238,8 @@ impl Jobs {
 const NOT_SENT: &str = "上次没有发出去，没有扣费，可以重新生成。";
 const NETWORK: &str = "连不上 PonteX，这次没有扣费。请检查网络后再试。";
 
-/// 开始一次生成：记录先落盘，再在后台请求网关。`body` 是完整的请求体，只留在内存里（可能带着参考图）。
-pub fn start(media: &Arc<Media>, generation: Generation, body: Value) -> String {
+/// 开始一次生成：记录先落盘，再在后台请求网关。`body` 是完整的请求体，只留在内存里（可能带着参考图、音频）。
+pub fn start(media: &Arc<Media>, generation: Generation, body: Body) -> String {
     let id = generation.id.clone();
     media.jobs.add(generation);
     let (media, job) = (media.clone(), id.clone());
@@ -239,11 +255,17 @@ pub fn start(media: &Arc<Media>, generation: Generation, body: Value) -> String 
     id
 }
 
-async fn run(media: &Arc<Media>, gw: &Gateway, id: &str, body: &Value) -> Result<(), String> {
+async fn run(media: &Arc<Media>, gw: &Gateway, id: &str, body: &Body) -> Result<(), String> {
     let generation = media.jobs.get(id).ok_or("记录不见了")?;
-    match generation.kind {
-        Kind::Video => video(media, gw, id, body).await,
-        Kind::Image => image(media, gw, id, &generation.endpoint, body).await,
+    match (generation.kind, body) {
+        (Kind::Video, Body::Json(body)) => video(media, gw, id, body).await,
+        (Kind::Video, Body::Form { .. }) => Err("视频请求体不对".into()),
+        (Kind::Image, _) => sync(media, gw, id, &generation.endpoint, body.clone()).await,
+        // 音频排队：一次交几十段转写时不一起涌向网关。
+        (_, _) => {
+            let _slot = AUDIO.acquire().await.map_err(|_| NETWORK.to_string())?;
+            sync(media, gw, id, &generation.endpoint, body.clone()).await
+        }
     }
 }
 
@@ -262,7 +284,7 @@ pub fn resume(media: &Arc<Media>) {
                     (Kind::Video, Some(job)) => poll(&media, &gw, &id, &job).await,
                     (Kind::Video, None) if charged(&gw, &request_id).await => Err(gateway::lost(&request_id)),
                     (Kind::Video, None) => Err(NOT_SENT.into()),
-                    (Kind::Image, _) => match gw.pickup(&request_id).await {
+                    (_, _) => match gw.pickup(&request_id).await {
                         Pickup::Ready(payload) => deliver(&media, &gw, &id, payload).await,
                         Pickup::NotReceived => Err(NOT_SENT.into()),
                         Pickup::Failed(error) => Err(error),
@@ -284,11 +306,14 @@ fn begin_attempt(media: &Media, id: &str) -> String {
     request_id
 }
 
-async fn image(media: &Arc<Media>, gw: &Gateway, id: &str, endpoint: &str, body: &Value) -> Result<(), String> {
-    // 只在确定网关没收到时重发一次。
-    for _ in 0..2 {
+/// 一问一答的生成（图片、配音、音乐、转写）。只在确定网关没收到时重发；被限流（已退回）时排队再交。
+async fn sync(media: &Arc<Media>, gw: &Gateway, id: &str, endpoint: &str, mut body: Body) -> Result<(), String> {
+    let started = Instant::now();
+    let mut unreached = 0;
+    let mut reformatted = false;
+    loop {
         let request_id = begin_attempt(media, id);
-        let result = match gw.post(endpoint, body, &request_id, 130).await {
+        let result = match gw.send(endpoint, &body, &request_id, 130).await {
             // 回复读到一半断了：网关已经扣费、暂存了结果，凭请求号取，绝不重发。
             Sent::Reply(response) if response.status().is_success() => match Payload::read(response).await {
                 Ok(payload) => Pickup::Ready(payload),
@@ -298,21 +323,60 @@ async fn image(media: &Arc<Media>, gw: &Gateway, id: &str, endpoint: &str, body:
             Sent::Reply(response) if gateway::reason(&response).as_deref() == Some("RESULT_PENDING") => {
                 gw.pickup(&request_id).await
             }
-            Sent::Reply(response) => return Err(gateway::explain(response).await),
+            // 太忙（配音这类型号全平台共用限速）：网关已全额退回。按它说的时间排队再交，不打扰用户。
+            Sent::Reply(response) if response.status().as_u16() == 429 && started.elapsed() < QUEUE_LIMIT => {
+                let wait = response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .unwrap_or(10)
+                    .clamp(2, 120);
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                continue;
+            }
+            Sent::Reply(response) => {
+                let rejection = gateway::Rejection::read(response).await;
+                // 配音格式这个型号不认（扣费前就拒了）：Agent 没指定格式时去掉它，用型号自己的格式再交一次。
+                if !reformatted && rejection.format_unsupported() && drop_default_format(media, id, &mut body) {
+                    reformatted = true;
+                    continue;
+                }
+                return Err(rejection.explain());
+            }
             Sent::Unreached => Pickup::NotReceived,
             Sent::Unknown => gw.pickup(&request_id).await,
         };
         match result {
             Pickup::Ready(payload) => return deliver(media, gw, id, payload).await,
-            Pickup::NotReceived => continue,
+            Pickup::NotReceived if unreached < 1 => unreached += 1,
+            Pickup::NotReceived => return Err(NETWORK.into()),
             Pickup::Failed(error) => return Err(error),
         }
     }
-    Err(NETWORK.into())
 }
 
-/// 从出图的回复里取出成品存好：JSON，`data` 里每一项是一张图（b64_json 或链接）。
+/// 配音请求里的格式是我们替 Agent 填的（mp3）：拿掉它，返回 true。Agent 自己指定的不动。
+fn drop_default_format(media: &Media, id: &str, body: &mut Body) -> bool {
+    let chosen = media.jobs.get(id).is_some_and(|g| g.kind != Kind::Speech || g.params.get("format").is_some());
+    match body.json_mut() {
+        Some(json) if !chosen => json.as_object_mut().and_then(|o| o.remove("response_format")).is_some(),
+        _ => false,
+    }
+}
+
+/// 从同步生成的回复里取出成品存好。
 async fn deliver(media: &Media, gw: &Gateway, id: &str, payload: Payload) -> Result<(), String> {
+    match media.jobs.get(id).ok_or("记录不见了")?.kind {
+        Kind::Speech => deliver_speech(media, id, payload),
+        Kind::Music => deliver_music(media, gw, id, payload).await,
+        Kind::Transcript => deliver_transcript(media, id, payload),
+        _ => deliver_images(media, gw, id, payload).await,
+    }
+}
+
+/// 出图的回复：JSON，`data` 里每一项是一张图（b64_json 或链接）。
+async fn deliver_images(media: &Media, gw: &Gateway, id: &str, payload: Payload) -> Result<(), String> {
     const EMPTY: &str = "没有拿到图片，失败的不收费，可以直接重试。";
     let generation = media.jobs.get(id).ok_or("记录不见了")?;
     let body = payload.json().ok_or(EMPTY)?;
@@ -332,6 +396,141 @@ async fn deliver(media: &Media, gw: &Gateway, id: &str, payload: Payload) -> Res
     }
     media.jobs.finish(id, files);
     Ok(())
+}
+
+/// 配音的回复就是音频本身。
+fn deliver_speech(media: &Media, id: &str, payload: Payload) -> Result<(), String> {
+    const EMPTY: &str = "没有拿到配音，失败的不收费，可以直接重试。";
+    let generation = media.jobs.get(id).ok_or("记录不见了")?;
+    if payload.bytes.is_empty() || payload.content_type.contains("json") {
+        return Err(EMPTY.into());
+    }
+    let (ext, bytes) = match audio_ext(&payload.bytes, &payload.content_type) {
+        // 原始采样没有文件头，播放器打不开：包成 WAV（网关文档：配音的 pcm 是 24 kHz 单声道 16 位）。
+        "pcm" => ("wav", wav_from_pcm(&payload.bytes, 24_000)),
+        ext => (ext, payload.bytes),
+    };
+    let path = write_new(&generation, ext, &bytes)?;
+    media.jobs.finish(id, vec![path.display().to_string()]);
+    Ok(())
+}
+
+/// 音乐：对话接口的流式回复（音频分片在 `delta.audio.data` 里，歌词在 `delta.content`），
+/// 或音频生成接口的 JSON（`data` 里每项一段）。
+async fn deliver_music(media: &Media, gw: &Gateway, id: &str, payload: Payload) -> Result<(), String> {
+    const EMPTY: &str = "没有拿到音乐，失败的不收费，可以直接重试。";
+    let generation = media.jobs.get(id).ok_or("记录不见了")?;
+    let mut pieces: Vec<Vec<u8>> = Vec::new();
+    let mut words = String::new();
+    if let Some(body) = payload.json().filter(|b| b["data"].is_array()) {
+        for item in body["data"].as_array().into_iter().flatten() {
+            if let Some(data) = item["b64_json"].as_str() {
+                pieces.push(base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| EMPTY)?);
+            } else if let Some(url) = item["url"].as_str() {
+                pieces.push(download(gw, url).await?);
+            }
+        }
+    } else {
+        let (audio, text) = read_stream(&payload.bytes).ok_or(EMPTY)?;
+        pieces.push(audio);
+        words = text;
+    }
+    let mut files = Vec::new();
+    for bytes in pieces.into_iter().filter(|b| !b.is_empty()) {
+        let ext = audio_ext(&bytes, "");
+        files.push(write_new(&generation, if ext == "pcm" { "mp3" } else { ext }, &bytes)?.display().to_string());
+    }
+    if files.is_empty() {
+        return Err(EMPTY.into());
+    }
+    let is_section_marker = |l: &str| l.starts_with("[[") && l.ends_with("]]");
+    // 纯音乐的回复里只有段落标记（`[[A0]]`、`<instrumental>`）：那不是歌词，不记。
+    let lyrics: Vec<&str> = words
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("<instrumental>") && !is_section_marker(l))
+        .collect();
+    if !lyrics.is_empty() {
+        let lyrics = lyrics.join("\n");
+        media.jobs.update(id, |g| g.text = Some(lyrics));
+    }
+    media.jobs.finish(id, files);
+    Ok(())
+}
+
+/// 流式回复（SSE）里的音频和文字。音频分片按顺序拼起来再解码；没有音频返回 `None`。
+fn read_stream(bytes: &[u8]) -> Option<(Vec<u8>, String)> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut audio = String::new();
+    let mut words = String::new();
+    for line in text.lines() {
+        let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
+        if data == "[DONE]" {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(data) else { continue };
+        let delta = &event["choices"][0]["delta"];
+        if let Some(piece) = delta["audio"]["data"].as_str() {
+            audio.push_str(piece);
+        }
+        if let Some(piece) = delta["content"].as_str() {
+            words.push_str(piece);
+        }
+    }
+    let audio = base64::engine::general_purpose::STANDARD.decode(audio.as_bytes()).ok()?;
+    (!audio.is_empty()).then_some((audio, words))
+}
+
+/// 转写：存下网关的完整回复（JSON，带分段和时间，给剪辑引擎用），文字放进记录直接给 Agent。
+fn deliver_transcript(media: &Media, id: &str, payload: Payload) -> Result<(), String> {
+    const EMPTY: &str = "没有拿到转写结果，失败的不收费，可以直接重试。";
+    let generation = media.jobs.get(id).ok_or("记录不见了")?;
+    let body = payload.json().ok_or(EMPTY)?;
+    let text = body["text"].as_str().ok_or(EMPTY)?.trim().to_string();
+    let path = write_new(&generation, "json", &serde_json::to_vec_pretty(&body).map_err(|e| e.to_string())?)?;
+    media.jobs.update(id, |g| g.text = Some(text));
+    media.jobs.finish(id, vec![path.display().to_string()]);
+    Ok(())
+}
+
+/// 音频的扩展名：先看内容的开头，认不出再看网关说的类型。
+fn audio_ext(bytes: &[u8], content_type: &str) -> &'static str {
+    match bytes {
+        [b'I', b'D', b'3', ..] => "mp3",
+        [0xFF, b, ..] if b & 0xE0 == 0xE0 && b & 0x06 != 0 => "mp3",
+        [0xFF, 0xF1, ..] | [0xFF, 0xF9, ..] => "aac",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'A', b'V', b'E', ..] => "wav",
+        [b'f', b'L', b'a', b'C', ..] => "flac",
+        [b'O', b'g', b'g', b'S', ..] => if content_type.contains("opus") { "opus" } else { "ogg" },
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => "m4a",
+        _ => match content_type {
+            t if t.contains("mpeg") || t.contains("mp3") => "mp3",
+            t if t.contains("wav") => "wav",
+            t if t.contains("flac") => "flac",
+            t if t.contains("ogg") || t.contains("opus") => "ogg",
+            _ => "pcm",
+        },
+    }
+}
+
+/// 16 位单声道原始采样加上 WAV 文件头。
+fn wav_from_pcm(pcm: &[u8], rate: u32) -> Vec<u8> {
+    let len = pcm.len() as u32;
+    let mut out = Vec::with_capacity(pcm.len() + 44);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(pcm);
+    out
 }
 
 async fn download(gw: &Gateway, url: &str) -> Result<Vec<u8>, String> {
@@ -610,6 +809,42 @@ mod tests {
     }
 
     #[test]
+    fn audio_types_follow_the_bytes() {
+        assert_eq!(audio_ext(b"ID3\x04rest", ""), "mp3");
+        assert_eq!(audio_ext(&[0xFF, 0xFB, 0x90], ""), "mp3");
+        assert_eq!(audio_ext(b"RIFF\0\0\0\0WAVEfmt ", ""), "wav");
+        assert_eq!(audio_ext(b"fLaC", ""), "flac");
+        assert_eq!(audio_ext(b"OggS", "audio/opus"), "opus");
+        assert_eq!(audio_ext(b"\0\0\0\x20ftypM4A ", ""), "m4a");
+        assert_eq!(audio_ext(b"\x01\x02", "audio/mpeg"), "mp3");
+        assert_eq!(audio_ext(b"\x01\x02", "audio/pcm"), "pcm");
+        let wav = wav_from_pcm(&[0, 0, 1, 0], 24_000);
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(wav.len(), 48);
+        assert_eq!(audio_ext(&wav, ""), "wav");
+    }
+
+    #[test]
+    fn music_streams_are_put_back_together() {
+        let song = b"ID3 fake song bytes";
+        // 网关把整段 base64 切成几片发，按顺序拼起来再解码；歌词或「纯音乐」标记在 content 里。
+        let whole = base64::engine::general_purpose::STANDARD.encode(song);
+        let (first, second) = whole.split_at(8);
+        let event = |delta: String| format!("data: {{\"choices\":[{{\"delta\":{delta}}}]}}\n\n");
+        let stream = [
+            event("{\"content\":\"<instrumental>\"}".into()),
+            event(format!("{{\"audio\":{{\"data\":\"{first}\"}}}}")),
+            event(format!("{{\"audio\":{{\"data\":\"{second}\"}}}}")),
+            "data: [DONE]\n\n".into(),
+        ]
+        .concat();
+        let (audio, words) = read_stream(stream.as_bytes()).unwrap();
+        assert_eq!(audio, song);
+        assert_eq!(words, "<instrumental>");
+        assert!(read_stream(event("{\"content\":\"hi\"}".into()).as_bytes()).is_none());
+    }
+
+    #[test]
     fn image_types_follow_the_bytes() {
         assert_eq!(image_ext(&[0xFF, 0xD8, 0xFF]), "jpg");
         assert_eq!(image_ext(b"RIFF\0\0\0\0WEBPVP8"), "webp");
@@ -652,7 +887,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ok = serde_json::to_value(Generation::new(Kind::Image, "", "m".into(), "p".into(), Value::Null, dir.path())).unwrap();
         let mut gone = ok.clone();
-        gone["kind"] = "speech".into();
+        gone["kind"] = "hologram".into();
         let parsed: Vec<Generation> = [gone, ok].into_iter().filter_map(|r| serde_json::from_value(r).ok()).collect();
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].kind, Kind::Image);

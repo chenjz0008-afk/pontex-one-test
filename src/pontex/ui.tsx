@@ -203,7 +203,8 @@ export function Notice({ tone = "info", children, action }: { tone?: "info" | "w
 }
 
 /** 一行可以复制的内容。 */
-export function Copyable({ text, t, onCopy }: { text: string; t: T; onCopy?: () => void }) {
+/** primary：这一块里最主要的事就是复制它（「试试这样说」）。 */
+export function Copyable({ text, t, onCopy, primary }: { text: string; t: T; onCopy?: () => void; primary?: boolean }) {
   const [done, setDone] = useState(false);
   const code = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -227,7 +228,7 @@ export function Copyable({ text, t, onCopy }: { text: string; t: T; onCopy?: () 
   return (
     <div className="copyable">
       <code ref={code}>{text}</code>
-      <Button onClick={() => void copy()}>{done ? t.copied : t.copy}</Button>
+      <Button kind={primary ? "primary" : undefined} onClick={() => void copy()}>{done ? t.copied : t.copy}</Button>
     </div>
   );
 }

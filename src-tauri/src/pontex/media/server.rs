@@ -149,6 +149,9 @@ mod tests {
             [
                 "pontex_generate_image",
                 "pontex_generate_video",
+                "pontex_transcribe_audio",
+                "pontex_generate_speech",
+                "pontex_generate_music",
                 "pontex_get_generation",
                 "pontex_list_models",
             ]

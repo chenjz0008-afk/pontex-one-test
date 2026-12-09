@@ -212,6 +212,18 @@ export interface ToolSkill {
   collections: { id: string; slug: string; title: string }[];
   /** 最近一次装好或更新的时间（Unix 秒）。 */
   added: number | null;
+  /** 下面几项来自网站的技能目录，只有 PonteX 的技能有（旧版后台没有）。
+   *  给人看的中文名；`name` 是它在 Agent 里的名字。 */
+  title?: string | null;
+  /** 给人看的一句介绍；`description` 是写给 Agent 的。 */
+  summary?: string | null;
+  /** 试试这样说：网站上的第一句示例。 */
+  example?: string | null;
+  category?: string | null;
+  /** 网站上的最新版本。 */
+  latest?: string | null;
+  /** 您自己单独装的（不是随套件装进来的）。 */
+  chosen?: boolean;
 }
 
 export interface ToolMcp {
@@ -230,8 +242,17 @@ export interface CollectionMember {
   note: string;
   entry: boolean;
   optional: boolean;
+  /** 必装：套件的导演和它离不开的技能，不能取消。 */
+  required: boolean;
   optionalNote: string | null;
   version: string;
+}
+
+/** 套件的片型：每种一句开场白。 */
+export interface CollectionGenre {
+  id: string;
+  label: string;
+  start: string;
 }
 
 /** 合集清单：名字、顺序、开场白。 */
@@ -242,6 +263,11 @@ export interface CollectionInfo {
   description: string;
   flow: boolean;
   start: string | null;
+  /** 套件：一位导演带着几个岗位技能（旧缓存里没有，按 false）。 */
+  suite?: boolean;
+  genres?: CollectionGenre[];
+  /** 片型那一行叫什么（视频「片型」、企业系统「业务」）。旧版没有。 */
+  variantLabel?: string;
   members: CollectionMember[];
 }
 
@@ -255,6 +281,8 @@ export interface CollectionMemberPreview extends CollectionMember {
 
 export interface CollectionPreview extends Omit<CollectionInfo, "members"> {
   members: CollectionMemberPreview[];
+  /** 推荐搭配：不是成员，默认不勾。 */
+  offer: CollectionMemberPreview | null;
 }
 
 export interface CollectionMemberResult {
@@ -263,18 +291,33 @@ export interface CollectionMemberResult {
   error: string | null;
 }
 
-/** AI 工具箱里的合集行。 */
+/** AI 工具箱里的套件行。 */
 export interface ToolGroup {
   id: string;
   slug: string;
   title: string;
   flow: boolean;
+  /** 下面几项来自本机缓存的套件清单；旧版后台没有。 */
+  description?: string;
+  category?: string;
+  category_title?: string;
+  /** 片型那一行叫什么（视频「片型」、企业系统「业务」）；空着用「类型」。 */
+  variant_label?: string;
+  aliases?: string[];
+  /** 要用到 PonteX 媒体生成。 */
+  media?: boolean;
+  /** 推荐一起装的技能。dir 为 null 是没装。 */
+  related?: { slug: string; title: string; note: string; dir: string | null }[];
   members: {
     id: string;
     slug: string;
     title: string;
     role: string;
+    /** 这个技能在这一套里做什么。 */
+    note?: string;
     optional: boolean;
+    /** 套件里导演离不开的岗位：跟着整套一起开关。旧版清单没有这一项。 */
+    required?: boolean;
     /** 技能文件夹名；null 是没装。 */
     dir: string | null;
     on: AgentId[];
@@ -283,14 +326,31 @@ export interface ToolGroup {
   }[];
   missing: string[];
   outdated: string[];
+  /** 装好后的第一句话；套件按片型各一句，装一次全都能做。旧版后台没有。 */
+  start?: string | null;
+  genres?: CollectionGenre[];
 }
 
 /** 网页来的安装请求。`focus`：只勾这几个成员（补齐、更新时）。 */
-export type Pending = { kind: "skill"; slug: string } | { kind: "collection"; slug: string; focus?: string[] };
+export type Pending =
+  | { kind: "skill"; slug: string }
+  /** genre：网页上选中的片型，换装好后的那句开场白 */
+  | { kind: "collection"; slug: string; focus?: string[]; genre?: string | null };
+
+/** 移除一套之前：哪些会移除，哪些留着。都是技能文件夹名。 */
+export interface Removal {
+  remove: string[];
+  /** 还在别的套件里用。 */
+  shared: string[];
+  /** 您单独装的。 */
+  chosen: string[];
+}
 
 export interface Toolbox {
   skills: ToolSkill[];
   groups: ToolGroup[];
+  /** 网站上的分类，按网站的顺序（旧版后台没有）。 */
+  categories?: { id: string; title: string }[];
   skill_agents: AgentId[];
   mcps: ToolMcp[];
   mcp_agents: AgentId[];
@@ -406,12 +466,18 @@ export const api = {
   retry: () => invoke<void>("px_retry"),
   /** 取下一个排着的安装请求。 */
   pendingNext: () => invoke<Pending | null>("px_pending_next"),
+  /** 正开着这一套的窗口时，把排着的同一套的请求取走（网页上换了片型又点了一次）。 */
+  pendingTake: (slug: string) => invoke<Pending | null>("px_pending_take", { slug }),
   collectionInfo: (slug: string) => invoke<CollectionInfo>("px_collection_info", { slug }),
   collectionPrepare: (slug: string) => invoke<CollectionPreview>("px_collection_prepare", { slug }),
   collectionCommit: (slug: string, agents: AgentId[], members: string[]) =>
     invoke<CollectionMemberResult[]>("px_collection_commit", { slug, agents, members }),
   /** 后台把本机缓存的合集清单换新；有变化返回 true。 */
   collectionRefresh: (slugs: string[]) => invoke<boolean>("px_collection_refresh", { slugs }),
+  catalogRefresh: () => invoke<boolean>("px_catalog_refresh"),
+  collectionRemoval: (id: string) => invoke<Removal>("px_collection_removal", { id }),
+  collectionRemove: (id: string) => invoke<Removal>("px_collection_remove", { id }),
+  skillDelete: (dir: string) => invoke<void>("px_skill_delete", { dir }),
   collectionToggle: (id: string, agent: AgentId, enabled: boolean) =>
     invoke<void>("px_collection_toggle", { id, agent, enabled }),
   skillInfo: (slug: string) => invoke<SkillInfo>("px_skill_info", { slug }),
@@ -453,6 +519,8 @@ export const api = {
   mcpSave: (id: string | null, name: string, server: Record<string, unknown>, on: AgentId[]) =>
     invoke<string>("px_mcp_save", { id, name, server, on }),
   mcpDelete: (id: string) => invoke<void>("px_mcp_delete", { id }),
+  /** 内置媒体 MCP 这把 Key 能做哪几类；没连 Key 或这会儿查不到时是 null。 */
+  mediaAbilities: () => invoke<{ key: string; can: Record<string, boolean> } | null>("px_media_abilities"),
   mcpCheck: (ids: string[]) => invoke<[string, McpHealth, McpWhy | null][]>("px_mcp_check", { ids }),
   /** 这台电脑上有没有 Node.js、uv、Docker。 */
   mcpRuntimes: () => invoke<Record<"node" | "uv" | "docker", boolean>>("px_mcp_runtimes"),

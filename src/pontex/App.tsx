@@ -24,6 +24,8 @@ export function App() {
   const [request, setRequest] = useState<Pending | null>(null);
   const showing = useRef(false);
   showing.current = request !== null;
+  const current = useRef<Pending | null>(null);
+  current.current = request;
   const next = useCallback(() => {
     if (!showing.current) void api.pendingNext().then((found) => found && !showing.current && setRequest(found));
   }, []);
@@ -37,7 +39,14 @@ export function App() {
     let alive = true;
     const subscriptions = [
       onState((found) => alive && setView(found)),
-      onSkill(() => alive && next()),
+      onSkill(() => {
+        if (!alive) return;
+        // 正开着同一套的窗口：只换片型（一套装一次全都能做），不再排一个窗口。
+        const open = current.current;
+        if (open?.kind === "collection")
+          void api.pendingTake(open.slug).then((found) => found?.kind === "collection" && setRequest((now) => (now?.kind === "collection" && now.slug === found.slug ? { ...now, genre: found.genre ?? now.genre } : now)));
+        next();
+      }),
       // 新版本下好了：后台已经把主窗口叫出来，这里弹「有新版本」窗口。
       onUpdate(() => alive && setShowUpdate(true)),
     ];
@@ -121,6 +130,7 @@ export function App() {
           toolboxTab={toolboxTab}
           onToolboxTab={setToolboxTab}
           onCollection={(slug, focus) => setRequest({ kind: "collection", slug, focus })}
+          onSkill={(slug) => setRequest({ kind: "skill", slug })}
           reveal={reveal}
           onRevealed={clearReveal}
         />
@@ -151,6 +161,7 @@ export function App() {
           key={`collection:${request.slug}:${request.focus?.join() ?? ""}`}
           slug={request.slug}
           focus={request.focus}
+          genre={request.genre}
           t={t}
           onClose={close}
           onManage={() => {
@@ -247,6 +258,7 @@ function Body(props: {
   toolboxTab: "skills" | "mcp";
   onToolboxTab: (tab: "skills" | "mcp") => void;
   onCollection: (slug: string, focus: string[]) => void;
+  onSkill: (slug: string) => void;
   reveal: Reveal | null;
   onRevealed: () => void;
 }) {
@@ -265,6 +277,7 @@ function Body(props: {
         tab={props.toolboxTab}
         onTab={props.onToolboxTab}
         onCollection={props.onCollection}
+        onSkill={props.onSkill}
         reveal={props.reveal}
         onRevealed={props.onRevealed}
       />

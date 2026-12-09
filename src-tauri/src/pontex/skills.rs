@@ -3,7 +3,7 @@
 //! 下载 → 校验 → 用户确认 → 逐 Agent 原子换入。归属规则和网站的 `install.md` 相同，两种安装
 //! 方式互相认得；不属于我们的目录从不覆盖。用复制不用软链：卸载软件后技能还在。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -125,6 +125,9 @@ struct Lock {
     /// 旧版本不认识这个字段会忽略它（没有 `deny_unknown_fields`），新版本读旧文件补空。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     collections: BTreeMap<String, CollectionEntry>,
+    /// 用户自己单独装的技能（slug）：随套件装进来的不算。移除套件时这些留着。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    chosen: BTreeSet<String>,
 }
 
 /// 一起装过的一个合集。
@@ -191,6 +194,46 @@ fn hex(bytes: &[u8]) -> String {
 /// 记录里的合集分组。
 pub(super) fn collections() -> BTreeMap<String, CollectionEntry> {
     load_lock().collections
+}
+
+/// 单独装的技能（slug）。
+pub(super) fn chosen() -> BTreeSet<String> {
+    load_lock().chosen
+}
+
+/// 记下「这个技能是用户自己单独装的」。
+pub(super) fn choose(slug: &str) -> Result<(), String> {
+    let mut lock = load_lock();
+    lock.version = 1;
+    if lock.chosen.insert(slug.to_string()) {
+        save_lock(&lock)?;
+    }
+    Ok(())
+}
+
+/// 移除以后：这些目录的安装记录、单独装的标记都去掉。
+pub(super) fn forget(paths: &[PathBuf]) {
+    let mut lock = load_lock();
+    let gone: BTreeSet<String> = paths.iter().map(|p| p.display().to_string()).collect();
+    for places in lock.skills.values_mut() {
+        places.retain(|dir, _| !gone.contains(dir));
+    }
+    lock.skills.retain(|_, places| !places.is_empty());
+    let left: BTreeSet<String> = lock.skills.keys().cloned().collect();
+    lock.chosen.retain(|slug| left.contains(slug));
+    if let Err(error) = save_lock(&lock) {
+        log::warn!("[PONTEX] 安装记录写不进去: {error}");
+    }
+}
+
+/// 不再记「这些技能是一起装的」（移除了这一套）。
+pub(super) fn forget_collection(id: &str) {
+    let mut lock = load_lock();
+    if lock.collections.remove(id).is_some() {
+        if let Err(error) = save_lock(&lock) {
+            log::warn!("[PONTEX] 安装记录写不进去: {error}");
+        }
+    }
 }
 
 /// 记下「这些技能是一起装的」。
@@ -656,7 +699,7 @@ pub(super) fn backup_dir(agent: AgentId, dir: &Path) -> Result<PathBuf, String> 
     Ok(root.join(format!("{name}-{stamp}")))
 }
 
-fn move_dir(from: &Path, to: &Path) -> Result<(), String> {
+pub(super) fn move_dir(from: &Path, to: &Path) -> Result<(), String> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }

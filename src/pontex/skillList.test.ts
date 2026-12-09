@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ToolGroup, ToolSkill } from "./api";
-import { arrange, groupKey, initial, marks, skillKey } from "./skillList";
+import { ALL, arrange as sections, groupKey, initial, marks, OTHER, skillKey, UNSORTED } from "./skillList";
+
+/** 旧测试看的是一整列：把各组接起来。 */
+const arrange = (...args: Parameters<typeof sections>) => {
+  const out = sections(...args);
+  return { ...out, rest: out.sections.flatMap((s) => s.entries) };
+};
 
 const skill = (dir: string, name: string, added: number, description = ""): ToolSkill => ({
   dir, name, description, on: ["claude-code"], id: null, version: null, collections: [], added,
@@ -26,7 +32,7 @@ const data = {
 const keys = (list: { key: string }[]) => list.map((e) => e.key);
 
 describe("工具箱技能列表", () => {
-  it("合集在前；单个技能按名称排，中文按拼音，合集成员不重复出现", () => {
+  it("套件在前；单个技能按名称排，中文按拼音，合集成员不重复出现", () => {
     const { pinned, rest, count } = arrange(data, {});
     expect(pinned).toEqual([]);
     // 界面(J) 在 P 前面；同一个首字母里中文在前、英文在后（品牌、pdf）
@@ -80,6 +86,42 @@ describe("工具箱技能列表", () => {
     const { pinned, rest } = arrange(data, { query: "设计 ", pins: [skillKey("frontend")] });
     expect(keys(pinned)).toEqual([skillKey("frontend")]);
     expect(rest).toEqual([]);
+  });
+
+  it("按分类分组：网站的顺序，还没归类的在后，其他来源最后；按名称时不分组", () => {
+    const categorized = {
+      categories: [{ id: "design", title: "设计与多媒体" }, { id: "video", title: "视频创作" }],
+      groups: [{ ...drama, category: "video", category_title: "视频创作" }],
+      skills: [
+        ...data.skills.slice(0, 2),
+        { ...skill("frontend", "frontend-design", 200), id: "@pontex/frontend", title: "界面视觉设计", category: "design" },
+        { ...skill("viral", "viral", 1), id: "@pontex/viral", title: "爆款视频拆解", category: "video" },
+        { ...skill("new", "new", 1), id: "@pontex/new" },
+        skill("pdf", "pdf", 100),
+      ],
+    };
+    const out = sections(categorized, {});
+    expect(out.sections.map((s) => [s.id, s.title, keys(s.entries)])).toEqual([
+      ["design", "设计与多媒体", [skillKey("frontend")]],
+      ["video", "视频创作", [groupKey(drama.id), skillKey("viral")]],
+      [UNSORTED, "", [skillKey("new")]],
+      [OTHER, "", [skillKey("pdf")]],
+    ]);
+    expect(sections(categorized, { sort: "name" }).sections.map((s) => s.id)).toEqual([ALL]);
+    expect(sections(categorized, { query: "设计" }).sections.map((s) => s.id)).toEqual([ALL]);
+  });
+
+  it("搜索查片型和常见说法：对上片型时展开并选好它", () => {
+    const suite = {
+      ...drama,
+      aliases: ["公司介绍视频"],
+      genres: [{ id: "factory", label: "工厂与外贸", start: "把工厂拍的素材剪成一条宣传片" }],
+    };
+    const both = { groups: [suite], skills: data.skills };
+    const alias = arrange(both, { query: "公司介绍" }).rest[0];
+    expect(alias.kind === "group" && !alias.open).toBe(true);
+    const genre = arrange(both, { query: "工厂" }).rest[0];
+    expect(genre.kind === "group" && [genre.open, genre.genre]).toEqual([true, "factory"]);
   });
 
   it("标出对上的文字", () => {

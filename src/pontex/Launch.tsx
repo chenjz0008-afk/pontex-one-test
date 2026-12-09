@@ -34,7 +34,8 @@ function nameProblem(name: string): string | null {
   return null;
 }
 
-export function OpenButton({ agent, t, firstTime, disabled }: { agent: Agent; t: T; firstTime: boolean; disabled?: boolean }) {
+/** `link`：写成一句话里的文字链接（工具箱「试试这样说」下面的「打开 Claude Code」），菜单和按钮一样。 */
+export function OpenButton({ agent, t, firstTime, disabled, link }: { agent: Agent; t: T; firstTime: boolean; disabled?: boolean; link?: string }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
@@ -75,14 +76,14 @@ export function OpenButton({ agent, t, firstTime, disabled }: { agent: Agent; t:
       <button
         ref={anchor}
         type="button"
-        className="btn plain open-btn"
+        className={link ? "linkish open-link" : "btn plain open-btn"}
         aria-haspopup={kind === "terminal" ? "menu" : undefined}
         aria-expanded={kind === "terminal" ? open : undefined}
         disabled={disabled || busy}
         aria-busy={busy || undefined}
         onClick={() => (kind === "app" ? void openApp() : setOpen(!open))}
       >
-        {busy ? <span className="spinner" aria-hidden /> : t.open}
+        {busy && !link ? <span className="spinner" aria-hidden /> : link ?? t.open}
       </button>
       {open && (
         <FolderMenu agent={agent} t={t} anchor={anchor} firstTime={firstTime} onClose={close} onLaunch={(path) => void launch(path)} />

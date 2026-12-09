@@ -485,6 +485,14 @@ html.theming, html.theming * { transition: background-color .2s, color .2s, bord
 .start { margin-top: 16px; padding: 12px 14px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); }
 .start .copyable { margin-top: 6px; }
 .start .note { margin-top: 8px; }
+/* 片型一行在最上面：先选一种，下面那句话跟着换 */
+.genre-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-bottom: 12px; }
+.genre-label { font-size: 12px; color: var(--ink-3); }
+.start .segment.genres { display: inline-flex; flex-wrap: wrap; }
+.start-head { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.start-hint { margin-top: 8px; font-size: 12px; line-height: 1.6; color: var(--ink-3); }
+.open-links { margin-left: 0; }
+.open-link { font-size: 12px; }
 
 /* AI 工具箱里的合集行：平时一行，展开看成员 */
 /* ── AI 工具箱：单个技能和合集同一套骨架 ──
@@ -503,10 +511,9 @@ html.theming, html.theming * { transition: background-color .2s, color .2s, bord
 .chev { flex: none; color: var(--ink-3); transition: transform .16s ease-out, color .12s; }
 .expand[aria-expanded="true"] .chev { transform: rotate(90deg); }
 .expand:hover .chev { color: var(--ink); }
-.group-sub { font-size: 12.5px; color: var(--ink-2); }
+.group-sub { font-size: 12.5px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group-sub .linkish { position: relative; z-index: 1; font-size: 12.5px; }
 .members { list-style: none; margin: 0; padding: 4px 0; background: var(--bg); border-top: 1px solid var(--line); animation: pop .16s ease-out; }
-li.group:last-child .members { border-radius: 0 0 var(--radius) var(--radius); }
 .members > li .agent-row { min-height: 46px; }
 .members > li .agent-main { align-self: stretch; padding-block: 0; }
 .members > li .agent-text strong { font-size: 13px; }
@@ -518,10 +525,48 @@ li.group:last-child .members { border-radius: 0 0 var(--radius) var(--radius); }
 .members.flow > li:last-child .step-col::before { bottom: 50%; }
 .members > li.absent .step { border: 1px dashed color-mix(in srgb, var(--ink-3) 70%, transparent); color: var(--ink-3); background: var(--bg); }
 .dot-step { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); }
+.tg.locked { cursor: default; }
+.tg.locked:hover { background: none; }
 .tg.part { border-color: color-mix(in srgb, var(--brand) 40%, transparent); border-style: dashed; }
 .tg.part img { filter: none; opacity: .55; }
 [data-theme="dark"] .tg.part img.mono { filter: invert(1); }
 @media (prefers-reduced-motion: reduce) { .chev, .members, .expand::after { transition: none; animation: none; } }
+
+/* ── AI 工具箱：按分类分组、每个 Agent 启用了几个、展开后的样子 ──
+   分类标题和「置顶」同一种小标题；列表上方一行：左边排序，右边每个 Agent 一格数字，正对着下面的开关。
+   展开：浅底一块，从标题那条线开始（64px）——先是「试试这样说」，再是包含的技能、推荐一起装，最底下一行文字链接。 */
+.cat-head { margin: clamp(16px, 2.8cqh, 24px) 0 0; padding: 0 2px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.cat-head + .list { margin-top: 8px; }
+.list-top { align-items: center; min-height: 26px; }
+.list-top + .cat-head { margin-top: 10px; }
+.col-counts { display: inline-flex; align-items: center; gap: 10px; margin-right: 1px; }
+.col-label { font-size: 11.5px; color: var(--ink-3); }
+.cnt { position: relative; width: 30px; text-align: center; font-size: 11.5px; font-weight: 500; color: var(--ink-3); font-variant-numeric: tabular-nums; cursor: default; }
+.cnt.warn { color: var(--warn); font-weight: 650; }
+.cnt[data-tip]:hover::after, .req[data-tip]:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 6px); right: 0; background: #1d1c24; color: #fff; font-size: 11.5px; font-weight: 400; padding: 3px 7px; border-radius: 6px; white-space: nowrap; pointer-events: none; z-index: 30; }
+.group-sub.warn { color: var(--warn); }
+.row-act { min-height: 28px; padding: 0 12px; font-size: 12.5px; }
+.unfold { padding: 14px 0 6px; background: var(--bg); border-top: 1px solid var(--line); animation: pop .16s ease-out; }
+.list > li:last-child > .unfold { border-radius: 0 0 var(--radius) var(--radius); }
+.unfold > .start { margin: 0 16px 0 64px; background: var(--surface); }
+.unfold-head { margin: 16px 0 2px 64px; font-size: 11.5px; font-weight: 600; color: var(--ink-3); letter-spacing: .02em; }
+.unfold > .unfold-head:first-child { margin-top: 0; }
+.unfold .members { padding: 0; background: none; border-top: 0; animation: none; }
+.unfold-head .head-note { margin-left: 8px; font-weight: 400; letter-spacing: 0; }
+.head-note::before { content: "·"; margin-right: 8px; }
+.unfold-note { margin: 6px 16px 0 64px; font-size: 12px; line-height: 1.6; color: var(--ink-3); }
+.unfold-text { margin: 0 16px 0 64px; font-size: 13px; line-height: 1.65; color: var(--ink-2); user-select: text; -webkit-user-select: text; }
+.unfold-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 0 2px; margin: 10px 16px 4px 58px; font-size: 12.5px; }
+.unfold-foot.quiet { padding-left: 6px; color: var(--ink-3); font-size: 12px; }
+.unfold-foot .sep { color: var(--line-2); }
+.foot-link { padding: 3px 6px; border: 0; border-radius: 5px; background: none; color: var(--ink-2); font: inherit; transition: background-color .12s, color .12s; }
+.foot-link:hover { background: var(--hover); color: var(--ink); }
+.foot-link.danger:hover { background: var(--bad-soft); color: var(--bad); }
+.req { position: relative; min-width: 30px; padding: 0 4px; font-size: 12px; color: var(--ink-3); text-align: right; cursor: default; }
+.dot-step.plus { width: auto; height: auto; background: none; color: var(--ink-3); font-size: 14px; line-height: 1; }
+.remove-body p + p { margin-top: 8px; }
+.remove-body .note { margin-top: 12px; }
+@media (prefers-reduced-motion: reduce) { .unfold { animation: none; } }
 
 /* ── AI 工具箱：找技能 ──
    搜索框在「技能 / MCP」和「浏览更多技能」中间（技能到 8 个才出现）；⌘F 直接进来，Esc 先清空再离开。

@@ -19,7 +19,7 @@ use super::media::{self, Media};
 use super::skills::{self, Installed, Preview, Ready};
 use super::store::{Prefs, Target, Verify};
 use super::upstream::{self, Engine};
-use super::{autostart, diagnose, mcp, places, toolbox, tray, update, verify};
+use super::{autostart, catalog, diagnose, mcp, places, toolbox, tray, update, verify};
 
 const EVENT_STATE: &str = "px://state";
 /// 有新的安装请求排进来了（技能或合集），界面去取队首。
@@ -65,12 +65,27 @@ struct Jobs {
     app: Mutex<BTreeSet<AgentId>>,
 }
 
+/// 排进安装请求：同一个请求连点几次只算一次；同一套在网页上换了片型再点，只换片型
+/// （一套装一次所有片型都能做，不该弹两个窗口）；排太多就丢最旧的。
+fn enqueue(queue: &mut VecDeque<Pending>, request: Pending) {
+    let same = |q: &Pending| matches!((q, &request), (Pending::Collection { slug: x, .. }, Pending::Collection { slug: y, .. }) if x == y);
+    if let (Pending::Collection { genre, .. }, Some(Pending::Collection { genre: queued, .. })) = (&request, queue.iter_mut().find(|q| same(q))) {
+        queued.clone_from(genre);
+    } else if !queue.contains(&request) {
+        queue.push_back(request);
+    }
+    while queue.len() > QUEUE {
+        queue.pop_front();
+    }
+}
+
 /// 一个等着用户确认的安装请求。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Pending {
     Skill { slug: String },
-    Collection { slug: String },
+    /// `genre`：套件页上选中的片型，只用来换装好后的那句开场白。
+    Collection { slug: String, genre: Option<String> },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -422,6 +437,20 @@ async fn px_open(app: AppHandle, target: String, agent: Option<AgentId>, query: 
             search = tauri::Url::parse_with_params("https://skills.ponte-x.com/skills", [("q", q)]).map_err(|e| e.to_string())?;
             search.as_str()
         }
+        // 工具箱里「在网站上查看」：slug 先校验，只能是技能库里的一页。
+        "skill-page" | "skill-changes" | "collection-page" => {
+            let slug = query.unwrap_or_default();
+            if !super::links::valid_slug(&slug) {
+                return Err("SKILL_BAD_LINK".into());
+            }
+            let path = match target.as_str() {
+                "skill-page" => format!("/skills/{slug}"),
+                "skill-changes" => format!("/skills/{slug}#changes"),
+                _ => format!("/collections/{slug}"),
+            };
+            search = tauri::Url::parse("https://skills.ponte-x.com").and_then(|u| u.join(&path)).map_err(|e| e.to_string())?;
+            search.as_str()
+        }
         "github-token" => "https://github.com/settings/personal-access-tokens/new",
         "runtime-node" => "https://nodejs.org/zh-cn/download",
         "runtime-uv" => "https://docs.astral.sh/uv/getting-started/installation/",
@@ -605,8 +634,10 @@ struct Toolbox {
     mcp_agents: Vec<AgentId>,
     /// 这次从各 Agent 里新读进来的 MCP 个数。
     imported: usize,
-    /// 技能合集：一组技能在工具箱里收成一行。
+    /// 技能套件：一组技能在工具箱里收成一行。
     groups: Vec<collections::Group>,
+    /// 网站上的分类，按网站的顺序：工具箱按它分组。
+    categories: Vec<catalog::Category>,
 }
 
 #[tauri::command]
@@ -622,7 +653,8 @@ async fn px_toolbox(runtime: State<'_, Runtime>) -> Result<Toolbox, String> {
             0
         });
         let skill_agents: Vec<AgentId> = toolbox::AGENTS.into_iter().filter(|a| installed.contains(a)).collect();
-        let skills = toolbox::list(&skill_agents);
+        let mut skills = toolbox::list(&skill_agents);
+        toolbox::enrich(&mut skills, &catalog::load(), &skills::chosen());
         Ok(Toolbox {
             groups: collections::groups(&skills),
             skills,
@@ -630,6 +662,7 @@ async fn px_toolbox(runtime: State<'_, Runtime>) -> Result<Toolbox, String> {
             mcps: engine.mcp_list()?,
             mcp_agents: installed,
             imported,
+            categories: catalog::load().categories,
         })
     })
     .await?
@@ -681,6 +714,15 @@ async fn px_mcp_delete(runtime: State<'_, Runtime>, id: String) -> Result<(), St
     blocking(move || worker.engine().mcp_delete(&id)).await?
 }
 
+/// 内置媒体 MCP 这把 Key 能做哪几类（图片、视频、转写、配音、音乐）。每次现查，管理员刚开通就看得到。
+#[tauri::command]
+async fn px_media_abilities(runtime: State<'_, Runtime>) -> Result<Option<media::Abilities>, String> {
+    match runtime.media.get().cloned() {
+        Some(media) => Ok(media.abilities().await),
+        None => Ok(None),
+    }
+}
+
 /// 试着连一下：`ok` 能用、`login` 要先登录、`failed` 连不上（带原因）。
 #[tauri::command]
 async fn px_mcp_check(runtime: State<'_, Runtime>, ids: Vec<String>) -> Result<Vec<mcp::Health>, String> {
@@ -730,6 +772,14 @@ async fn px_retry(app: AppHandle, runtime: State<'_, Runtime>) -> Result<(), Str
     Ok(())
 }
 
+/// 正开着这一套的窗口时，网页上又点了它（多半换了片型）：把排着的那个取走，交给开着的窗口。
+#[tauri::command]
+fn px_pending_take(runtime: State<'_, Runtime>, slug: String) -> Option<Pending> {
+    let mut queue = lock(&runtime.pending);
+    let at = queue.iter().position(|q| matches!(q, Pending::Collection { slug: s, .. } if *s == slug))?;
+    queue.remove(at)
+}
+
 #[tauri::command]
 fn px_pending_next(runtime: State<'_, Runtime>) -> Option<Pending> {
     lock(&runtime.pending).pop_front()
@@ -765,7 +815,63 @@ async fn px_skill_commit(
         .take()
         .filter(|ready| ready.slug() == slug)
         .ok_or("SKILL_NOT_READY")?;
-    blocking(move || ready.install(&agents)).await
+    blocking(move || {
+        let done = ready.install(&agents);
+        // 单独装的记下来：以后移除某个套件时，这个技能留着。
+        if done.iter().any(|d| d.ok) {
+            if let Err(error) = skills::choose(ready.slug()) {
+                log::warn!("[PONTEX] 安装记录写不进去: {error}");
+            }
+        }
+        done
+    })
+    .await
+}
+
+/// 打开工具箱后在后台调：本机的技能目录超过一天就换新。有变化返回 true，界面再取一次工具箱。
+#[tauri::command]
+async fn px_catalog_refresh() -> Result<bool, String> {
+    Ok(catalog::refresh().await)
+}
+
+fn skill_agents(runtime: &State<'_, Runtime>) -> Result<Vec<AgentId>, String> {
+    let core = runtime.core()?;
+    let installed: Vec<AgentId> = core.snapshot().agents.iter().filter(|a| a.install.usable()).map(|a| a.id).collect();
+    Ok(toolbox::AGENTS.into_iter().filter(|a| installed.contains(a)).collect())
+}
+
+fn listed(agents: &[AgentId]) -> Vec<toolbox::Skill> {
+    let mut skills = toolbox::list(agents);
+    toolbox::enrich(&mut skills, &catalog::load(), &skills::chosen());
+    skills
+}
+
+/// 移除一套之前先问：哪些会移除，哪些留着（别的套件在用、您单独装的）。
+#[tauri::command]
+async fn px_collection_removal(runtime: State<'_, Runtime>, id: String) -> Result<collections::Removal, String> {
+    let agents = skill_agents(&runtime)?;
+    blocking(move || {
+        let skills = listed(&agents);
+        collections::removal(&skills, &collections::groups(&skills), &id)
+    })
+    .await?
+}
+
+/// 移除一套：移除的技能挪进备份文件夹，不直接删。
+#[tauri::command]
+async fn px_collection_remove(runtime: State<'_, Runtime>, id: String) -> Result<collections::Removal, String> {
+    let agents = skill_agents(&runtime)?;
+    let core = runtime.core()?;
+    let _guard = core.op.lock().await;
+    blocking(move || collections::remove(&listed(&agents), &id)).await?
+}
+
+/// 移除一个单独的技能（所有 Agent 里的都挪进备份文件夹）。
+#[tauri::command]
+async fn px_skill_delete(runtime: State<'_, Runtime>, dir: String) -> Result<(), String> {
+    let core = runtime.core()?;
+    let _guard = core.op.lock().await;
+    blocking(move || toolbox::delete(&dir).map(|_| ())).await?
 }
 
 /// 合集的名字和成员：看过的直接用本机缓存，确认窗一打开就有内容。
@@ -1050,19 +1156,12 @@ fn on_link(app: &AppHandle, raw: &str) {
         Some(link) => {
             let request = match link {
                 Link::InstallSkill { slug } => Pending::Skill { slug },
-                Link::InstallCollection { slug } => Pending::Collection { slug },
+                Link::InstallCollection { slug, genre } => Pending::Collection { slug, genre },
             };
             log::info!("[PONTEX] 收到安装请求: {request:?}");
             {
                 let runtime = app.state::<Runtime>();
-                let mut queue = lock(&runtime.pending);
-                // 同一个请求连点几次只算一次；排太多就丢最旧的。
-                if !queue.contains(&request) {
-                    queue.push_back(request);
-                }
-                while queue.len() > QUEUE {
-                    queue.pop_front();
-                }
+                enqueue(&mut lock(&runtime.pending), request);
             }
             show_main(app);
             let _ = app.emit(EVENT_SKILL, ());
@@ -1292,6 +1391,10 @@ pub fn run() {
             px_collection_commit,
             px_collection_refresh,
             px_collection_toggle,
+            px_collection_removal,
+            px_collection_remove,
+            px_catalog_refresh,
+            px_skill_delete,
             px_skill_info,
             px_skills,
             px_skill_prepare,
@@ -1315,6 +1418,8 @@ pub fn run() {
             px_mcp_save,
             px_mcp_delete,
             px_mcp_check,
+            px_media_abilities,
+            px_pending_take,
             px_mcp_runtimes,
             px_clipboard_text,
             px_update_check,
@@ -1337,4 +1442,25 @@ pub fn run() {
                 let _ = app;
             }
         });
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    fn set(slug: &str, genre: Option<&str>) -> Pending {
+        Pending::Collection { slug: slug.into(), genre: genre.map(Into::into) }
+    }
+
+    #[test]
+    fn another_genre_of_the_same_suite_only_changes_the_genre() {
+        let mut queue = VecDeque::new();
+        enqueue(&mut queue, set("video-edit", Some("vlog")));
+        enqueue(&mut queue, Pending::Skill { slug: "brandkit".into() });
+        enqueue(&mut queue, set("video-edit", Some("talking-head")));
+        enqueue(&mut queue, set("video-edit", Some("talking-head")));
+        enqueue(&mut queue, set("ai-drama", None));
+        // 一套一个窗口，片型是最后点的那种；排队顺序不变。
+        assert_eq!(queue, [set("video-edit", Some("talking-head")), Pending::Skill { slug: "brandkit".into() }, set("ai-drama", None)]);
+    }
 }

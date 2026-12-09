@@ -1,9 +1,12 @@
 // 技能合集的确认窗：网页上点「安装整套」，或在 AI 工具箱里点「补齐」「更新」。
 // 打开就有内容：合集名和成员先用本机缓存，校验在后台跑；按钮上写的永远是真正要装的个数。
+// 套件：必装的成员锁着勾（导演离了它们做不了事）；推荐搭配排在最后、默认不勾；
+// 网页上选了片型时，装好后的那句开场白换成那一种的。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   api,
   type AgentId,
+  type CollectionGenre,
   type CollectionInfo,
   type CollectionMemberPreview,
   type CollectionMemberResult,
@@ -28,17 +31,98 @@ const base = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path
 /** 默认装到哪：装着、网站对每个成员都验证过、而且有东西要装的 Agent。 */
 export function defaultAgents(members: CollectionMemberPreview[]): AgentId[] {
   const ready = members.filter((m) => m.preview);
-  const first = ready[0]?.preview?.targets ?? [];
-  return first
+  return defaultTargets(ready).filter((agent) => ready.some((m) => needsWork(m, [agent])));
+}
+
+/** 装着、网站对每个成员都验证过的 Agent。 */
+function defaultTargets(ready: CollectionMemberPreview[]): AgentId[] {
+  return (ready[0]?.preview?.targets ?? [])
     .filter((x) => x.installed)
     .map((x) => x.agent)
-    .filter((agent) => ready.every((m) => m.preview!.targets.find((x) => x.agent === agent)?.verified))
-    .filter((agent) => ready.some((m) => needsWork(m, [agent])));
+    .filter((agent) => ready.every((m) => m.preview!.targets.find((x) => x.agent === agent)?.verified));
+}
+
+/** 装好后说的那句话：网页上选了片型就用那一种的，否则用合集的。 */
+export const startOf = (preview: Pick<CollectionPreview, "start" | "genres">, genre?: string | null) =>
+  preview.genres?.find((g) => g.id === genre)?.start ?? preview.start;
+
+/**
+ * 这一套已经装好了：每个装着、网站验证过的 Agent 上，成员都是最新的（可选的没装不算缺）。
+ * 网页上又点了一次（多半是换了片型）时，就不再弹一排「已是最新」的确认窗。新装了一个 Agent、还没有这一套的，照常确认。
+ */
+export function alreadyThere(members: CollectionMemberPreview[]): boolean {
+  if (members.some((m) => !m.preview && !m.optional)) return false;
+  const ready = members.filter((m) => m.preview);
+  const agents = defaultTargets(ready);
+  const fine = (m: CollectionMemberPreview, agent: AgentId) => {
+    const kind = m.preview!.targets.find((x) => x.agent === agent)?.state.kind;
+    return kind === "up-to-date" || kind === "linked" || (m.optional && kind === "new");
+  };
+  return agents.length > 0 && agents.every((a) => ready.every((m) => fine(m, a)));
+}
+
+/**
+ * 装好后怎么开工：一句开场白，一键复制。套件有几种片型时上面一排片型，点哪种换哪种的那句话 ——
+ * 一套装一次，所有片型都能做，这里顺便让人看见。
+ */
+const AGENT_NAMES: Partial<Record<AgentId, string>> = { "claude-code": "Claude Code", codex: "Codex", "gemini-cli": "Gemini CLI", "grok-build": "Grok Build" };
+/** 「粘到 Claude Code 或 Codex 的对话里。」：只说装到了的那几个。 */
+export function pasteHint(t: T, agents: AgentId[]): string | null {
+  const names = agents.map((a) => AGENT_NAMES[a] ?? a);
+  return names.length ? t.pasteHint(orList(t, names)) : null;
+}
+export const orList = (t: T, names: string[]) => names.join(t.lang === "zh" ? " 或 " : " or ");
+
+/** 试试这样说：有几种片型时先选一种（上面一行），下面是那一句和「复制」；hint 写粘到哪里、还没打开怎么办。 */
+export function StartLine({
+  start,
+  genres,
+  initial,
+  variant,
+  hint,
+  t,
+  children,
+}: {
+  start: string | null;
+  genres?: CollectionGenre[];
+  initial?: string | null;
+  /** 片型那一行叫什么：视频「片型」、企业系统「业务」。 */
+  variant?: string | null;
+  hint?: React.ReactNode;
+  t: T;
+  children?: React.ReactNode;
+}) {
+  const list = genres ?? [];
+  const [genre, setGenre] = useState(() => list.find((g) => g.id === initial)?.id ?? list[0]?.id ?? null);
+  const line = list.find((g) => g.id === genre)?.start ?? start;
+  if (!line) return null;
+  const label = variant || t.collectionGenreLabel;
+  return (
+    <div className="start">
+      {list.length > 1 && (
+        <div className="genre-row">
+          <span className="genre-label">{label}</span>
+          <div className="segment genres" role="radiogroup" aria-label={label}>
+            {list.map((g) => (
+              <button key={g.id} type="button" role="radio" aria-checked={g.id === genre} className={g.id === genre ? "on" : undefined} onClick={() => setGenre(g.id)}>
+                {g.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <p className="start-head">{t.collectionStart}</p>
+      <Copyable text={line} t={t} primary />
+      {hint && <p className="start-hint">{hint}</p>}
+      {children}
+    </div>
+  );
 }
 
 export function CollectionDialog({
   slug,
   focus,
+  genre,
   t,
   onClose,
   onManage,
@@ -46,6 +130,8 @@ export function CollectionDialog({
   slug: string;
   /** 只勾这几个成员（补齐、更新时）。 */
   focus?: string[];
+  /** 网页上选中的片型。 */
+  genre?: string | null;
   t: T;
   onClose: () => void;
   onManage: () => void;
@@ -69,10 +155,11 @@ export function CollectionDialog({
         setPreview(found);
         setAgents(defaultAgents(found.members));
         // 默认全勾；补齐、更新时只勾那几个；停用着的不勾（尊重停用）；校验失败的不能勾。
+        // 必装的总是勾着（已是最新的反正不会重装）；推荐搭配默认不勾。
         setPicked(
           new Set(
             found.members
-              .filter((m) => m.preview && (focus ? focus.includes(m.slug) : m.disabled_in.length === 0))
+              .filter((m) => m.preview && (m.required || (focus ? focus.includes(m.slug) : m.disabled_in.length === 0)))
               .map((m) => m.slug),
           ),
         );
@@ -96,8 +183,14 @@ export function CollectionDialog({
   }, [slug, prepare]);
 
   const members = useMemo(() => preview?.members ?? [], [preview]);
-  const todo = members.filter((m) => picked.has(m.slug) && needsWork(m, agents));
-  const scripts = members.filter((m) => picked.has(m.slug)).flatMap((m) => m.preview?.scripts ?? []);
+  // 补齐、更新时只管这一套里的，不再推荐搭配。
+  const offer = focus ? null : (preview?.offer ?? null);
+  const all = offer ? [...members, offer] : members;
+  const todo = all.filter((m) => picked.has(m.slug) && needsWork(m, agents));
+  // 同一份引擎每个成员各带一份：路径相同只算一次
+  const scripts = [...new Set(all.filter((m) => picked.has(m.slug)).flatMap((m) => m.preview?.scripts ?? []))];
+  // 必装的没能校验：只装一部分会是一套用不了的，先不装
+  const blocked = members.find((m) => m.required && m.error);
   const title = preview?.title ?? info?.title ?? t.collectionTitle;
   const flow = preview?.flow ?? info?.flow ?? false;
 
@@ -115,10 +208,11 @@ export function CollectionDialog({
 
   /* ───────── 结果 ───────── */
   if (done && preview) {
-    const results = done.map((r) => ({ r, m: members.find((m) => m.slug === r.slug)! }));
+    const results = done.map((r) => ({ r, m: all.find((m) => m.slug === r.slug)! }));
     const good = (r: CollectionMemberResult) => !r.error && r.installed.length > 0 && r.installed.every((i) => i.ok);
     const okCount = results.filter(({ r }) => good(r)).length;
-    const entry = results.some(({ r, m }) => m.entry && good(r)) && preview.start;
+    const start = startOf(preview, genre);
+    const entry = results.some(({ r, m }) => m.entry && good(r)) && start;
     const text = ({ r, m }: (typeof results)[number]): { bad: boolean; text: string } => {
       if (r.error) return { bad: true, text: reason(t, r.error) };
       const failed = r.installed.find((i) => !i.ok);
@@ -146,28 +240,26 @@ export function CollectionDialog({
             const line = text(row);
             return (
               <li key={row.r.slug}>
-                <span className="step" aria-hidden>{i + 1}</span>
+                <span className="step" aria-hidden>{row.m === offer ? "+" : i + 1}</span>
                 <span className="agent-text">
-                  <strong>{row.m.role || row.m.title}{row.m.role && <span className="soft">{row.m.title}</span>}</strong>
+                  <strong>{row.m.role || row.m.title}{row.m.role && row.m.title !== row.m.role && <span className="soft">{row.m.title}</span>}</strong>
                   <small className={line.bad ? "bad" : undefined}>{line.text}</small>
                 </span>
               </li>
             );
           })}
         </ul>
-        {okCount > 0 && (
-          <div className="start">
-            {entry ? (
-              <>
-                <p>{t.collectionStart}</p>
-                <Copyable text={preview.start!} t={t} />
-              </>
-            ) : (
+        {okCount > 0 &&
+          (entry ? (
+            <StartLine key={genre ?? ""} start={preview.start} genres={preview.genres} variant={preview.variantLabel} initial={genre} hint={pasteHint(t, agents)} t={t}>
+              <p className="note">{t.collectionSelfCheck}</p>
+            </StartLine>
+          ) : (
+            <div className="start">
               <p>{t.collectionStartPlain}</p>
-            )}
-            <p className="note">{t.collectionSelfCheck}</p>
-          </div>
-        )}
+              <p className="note">{t.collectionSelfCheck}</p>
+            </div>
+          ))}
         <div className="row end">
           {okCount > 0 && <Button kind="quiet" onClick={onManage}>{t.collectionManage}</Button>}
           <Button kind="primary" autoFocus onClick={onClose}>{t.done}</Button>
@@ -176,10 +268,24 @@ export function CollectionDialog({
     );
   }
 
+  /* ───────── 已经装好了：网页上又点了一次（多半换了片型），不再让人对着一排「已是最新」 ───────── */
+  if (preview && !error && !focus && alreadyThere(members)) {
+    return (
+      <Dialog title={t.collectionReadyTitle(preview.title)} onClose={onClose}>
+        <StartLine key={genre ?? ""} start={preview.start} genres={preview.genres} variant={preview.variantLabel} initial={genre} hint={pasteHint(t, defaultTargets(members.filter((m) => m.preview)))} t={t} />
+        <div className="row end">
+          <Button kind="quiet" onClick={onManage}>{t.collectionManage}</Button>
+          <Button kind="primary" autoFocus onClick={onClose}>{t.done}</Button>
+        </div>
+      </Dialog>
+    );
+  }
+
   /* ───────── 确认 ───────── */
   const rows = preview
-    ? members.map((m) => ({ slug: m.slug, role: m.role, title: m.title, optional: m.optional, optionalNote: m.optionalNote, m }))
-    : (info?.members ?? []).map((m) => ({ slug: m.slug, role: m.role, title: "", optional: m.optional, optionalNote: m.optionalNote, m: null }));
+    ? members.map((m) => ({ slug: m.slug, role: m.role, title: m.title, optional: m.optional, required: m.required, optionalNote: m.optionalNote, m }))
+    : (info?.members ?? []).map((m) => ({ slug: m.slug, role: m.role, title: "", optional: m.optional, required: m.required, optionalNote: m.optionalNote, m: null }));
+  const together = (preview?.suite ?? info?.suite) && rows.length > 0 && rows.every((r) => r.required);
   const status = (m: CollectionMemberPreview | null): { bad?: boolean; text: string } => {
     if (!m) return { text: error ? "" : t.collectionChecking };
     if (m.error) return { bad: true, text: reason(t, m.error) };
@@ -193,38 +299,43 @@ export function CollectionDialog({
   // 只列装着的 Agent：没装的反正选不了，列出来只占地方（要装去 Agent 页）。
   const targets = (members.find((m) => m.preview)?.preview?.targets ?? []).filter((x) => x.installed);
   const unverified = (agent: AgentId) => members.some((m) => m.preview && !m.preview.targets.find((x) => x.agent === agent)?.verified);
-  const button = !preview ? t.collectionChecking : !agents.length ? t.collectionPickAgent : todo.length ? t.collectionInstall(todo.length) : t.collectionAllCurrent;
+  // 要做的全是换新版：按钮说「更新」。
+  const updating = todo.length > 0 && todo.every((m) => targetsOf(m, agents).every((x) => x.state.kind !== "new" && x.state.kind !== "renamed"));
+  const button = !preview
+    ? t.collectionChecking
+    : !agents.length
+      ? t.collectionPickAgent
+      : todo.length
+        ? updating
+          ? t.collectionUpdateN(todo.length)
+          : t.collectionInstall(todo.length)
+        : t.collectionAllCurrent;
+  const flip = (slug: string) =>
+    setPicked((now) => {
+      const next = new Set(now);
+      if (!next.delete(slug)) next.add(slug);
+      return next;
+    });
 
   return (
     <Dialog title={title} onClose={onClose} locked={busy}>
       {(preview?.description ?? info?.description) && <p className="muted lead-in">{preview?.description ?? info?.description}</p>}
-      {rows.length > 0 && <p className="list-head">{t.collectionCount(rows.length, flow)}</p>}
+      {rows.length > 0 && <p className="list-head">{together ? t.collectionTogether(rows.length, flow) : t.collectionCount(rows.length, flow)}</p>}
       <ul className="list compact members">
         {rows.map((row, i) => {
           const line = status(row.m);
-          const can = Boolean(row.m?.preview) && !busy;
-          // 校验完之前先显示默认的勾（补齐时只勾那几个），校验完不会整排跳一下。
-          const checked = row.m ? picked.has(row.slug) : focus ? focus.includes(row.slug) : true;
+          const can = Boolean(row.m?.preview) && !busy && !row.required;
+          // 校验完之前先显示默认的勾（补齐时只勾那几个），校验完不会整排跳一下。必装的一直勾着。
+          const checked = row.required || (row.m ? picked.has(row.slug) : focus ? focus.includes(row.slug) : true);
           return (
             <li key={row.slug}>
-              <label className="pick">
-                <input
-                  type="checkbox"
-                  disabled={!can}
-                  checked={checked}
-                  onChange={() =>
-                    setPicked((now) => {
-                      const next = new Set(now);
-                      if (!next.delete(row.slug)) next.add(row.slug);
-                      return next;
-                    })
-                  }
-                />
+              <label className="pick" title={row.required ? t.collectionRequired : undefined}>
+                <input type="checkbox" disabled={!can} checked={checked} aria-description={row.required ? t.collectionRequired : undefined} onChange={() => flip(row.slug)} />
                 <span className="step" aria-hidden>{i + 1}</span>
                 <span className="agent-text">
                   <strong>
                     {row.role || row.title || row.slug}
-                    {row.role && row.title && <span className="soft">{row.title}</span>}
+                    {row.role && row.title && row.title !== row.role && <span className="soft">{row.title}</span>}
                     {row.optional && <span className="tag">{t.collectionOptional}</span>}
                   </strong>
                   <small className={line.bad ? "bad" : undefined}>
@@ -236,6 +347,23 @@ export function CollectionDialog({
             </li>
           );
         })}
+        {offer && (
+          <li>
+            <label className="pick">
+              <input type="checkbox" disabled={!offer.preview || busy} checked={picked.has(offer.slug)} onChange={() => flip(offer.slug)} />
+              <span className="step" aria-hidden>+</span>
+              <span className="agent-text">
+                <strong>
+                  {offer.title}
+                  <span className="tag">{t.collectionOffer}</span>
+                </strong>
+                <small className={offer.error ? "bad" : undefined}>
+                  {offer.error ? reason(t, offer.error) : picked.has(offer.slug) ? status(offer).text : [offer.note, t.collectionOfferNote].filter(Boolean).join(" · ")}
+                </small>
+              </span>
+            </label>
+          </li>
+        )}
       </ul>
       {targets.length > 0 && (
         <div className="install-to">
@@ -273,10 +401,15 @@ export function CollectionDialog({
           {error}
         </Notice>
       )}
+      {!error && blocked && (
+        <Notice tone="bad" action={<Button kind="quiet" onClick={() => void prepare()}>{t.retry}</Button>}>
+          {t.collectionRequiredFailed(blocked.role || blocked.title)}
+        </Notice>
+      )}
       <div className="row end">
         <Button kind="quiet" disabled={busy} onClick={onClose}>{t.cancel}</Button>
-        <Button kind="primary" busy={busy || (!preview && !error)} disabled={!preview || !agents.length || !todo.length} onClick={() => void install()}>
-          {busy ? t.installing : button}
+        <Button kind="primary" busy={busy || (!preview && !error)} disabled={!preview || !agents.length || !todo.length || Boolean(blocked)} onClick={() => void install()}>
+          {busy ? (updating ? t.updating : t.installing) : button}
         </Button>
       </div>
     </Dialog>

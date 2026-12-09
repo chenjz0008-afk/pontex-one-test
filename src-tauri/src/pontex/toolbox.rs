@@ -34,6 +34,55 @@ pub struct Skill {
     /// 最近一次装好（或更新）的时间，Unix 秒：各 Agent 里 SKILL.md 的修改时间取最晚的。
     /// 工具箱「最近安装在前」用它；用了多少次我们不知道，也不去读 Agent 的对话记录。
     pub added: Option<u64>,
+    /// 下面几项来自网站的技能目录（`catalog`），只有 PonteX 的技能有：
+    /// 给人看的中文名（`name` 是 Agent 里的名字，鼠标停留时显示）。
+    pub title: Option<String>,
+    /// 给人看的一句介绍（`description` 是写给 Agent 的）。
+    pub summary: Option<String>,
+    /// 「试试这样说」：网站上的第一句示例。
+    pub example: Option<String>,
+    /// 网站上的分类 id。
+    pub category: Option<String>,
+    /// 网站上的最新版本：和 `version` 不一样就是「有新版本」。
+    pub latest: Option<String>,
+    /// 用户自己单独装的（不是随套件装进来的）：移除套件时留着。
+    pub chosen: bool,
+}
+
+/// 用技能目录补上给人看的几项。
+pub fn enrich(skills: &mut [Skill], catalog: &super::catalog::Catalog, chosen: &std::collections::BTreeSet<String>) {
+    let by_id = catalog.by_id();
+    for skill in skills.iter_mut() {
+        let Some(id) = skill.id.clone() else { continue };
+        skill.chosen = chosen.contains(id.trim_start_matches("@pontex/"));
+        if let Some(entry) = by_id.get(id.as_str()) {
+            skill.title = Some(entry.title.clone());
+            skill.summary = Some(entry.description.clone()).filter(|d| !d.is_empty());
+            skill.example = entry.example.clone().filter(|e| !e.trim().is_empty());
+            skill.category = Some(entry.category.clone()).filter(|c| !c.is_empty());
+            skill.latest = Some(entry.version.clone()).filter(|v| !v.is_empty());
+        }
+    }
+}
+
+/// 从电脑上移除：每个 Agent 里启用着的、停用挪开的那一份，都挪进 PonteX One 的备份文件夹
+/// （`~/.pontex-one/skill-backups/`），不直接删，需要时能找回。返回挪走的路径。
+pub fn delete(dir: &str) -> Result<Vec<PathBuf>, String> {
+    let dir = check_dir(dir)?;
+    let mut moved = Vec::new();
+    for agent in AGENTS {
+        let places = [live_root(agent).map(|r| r.join(dir)), Some(off_root(agent).join(dir))];
+        for path in places.into_iter().flatten() {
+            if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            let aside = super::skills::backup_dir(agent, &path)?;
+            super::skills::move_dir(&path, &aside)?;
+            moved.push(path);
+        }
+    }
+    super::skills::forget(&moved);
+    Ok(moved)
 }
 
 /// 技能属于的一个合集。
@@ -179,6 +228,12 @@ pub fn list(agents: &[AgentId]) -> Vec<Skill> {
                     version: mark.as_ref().map(|m| m.version.clone()).filter(|v| !v.is_empty()),
                     collections: mark.as_ref().map(collection_refs).unwrap_or_default(),
                     added: None,
+                    title: None,
+                    summary: None,
+                    example: None,
+                    category: None,
+                    latest: None,
+                    chosen: false,
                 }
             });
             entry.added = entry.added.max(modified(&path));
