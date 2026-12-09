@@ -1,0 +1,95 @@
+15.7.9 x86_64
+PonteX-One-0.14.0-macOS-universal.dmg 4fdf604dd6cc7a5ea01677727c5d43309af79b512870fb97e3b8880186cc6a21  PonteX-One-0.14.0-macOS-universal.dmg
+volume: . .. .background .DS_Store .fseventsd .VolumeIcon.icns Applications PonteX One.app 
+dmg: . .. .background .DS_Store .fseventsd .VolumeIcon.icns Applications PonteX One.app 
+codesign ok
+alive:        1
+ 54628   00:26 /Applications/PonteX One.app/Contents/MacOS/pontex-one
+media mcp tools: 7
+--- launch agent
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+  <key>Label</key>
+  <string>PonteX One</string>
+  <key>ProgramArguments</key>
+  <array><string>/Applications/PonteX One.app/Contents/MacOS/pontex-one</string><string>--hidden</string></array>
+  <key>RunAtLoad</key>
+  <true/>
+  </dict>
+</plist>
+--- data dir
+total 848
+drwx------  11 runner  staff     352 Dec  9 17:19 .
+drwxr-xr-x  38 runner  staff    1216 Dec  9 17:19 ..
+-rw-r--r--   1 runner  staff    4096 Dec  9 17:19 cc-switch.db
+-rw-r--r--   1 runner  staff   32768 Dec  9 17:19 cc-switch.db-shm
+-rw-r--r--   1 runner  staff  374952 Dec  9 17:19 cc-switch.db-wal
+-rw-------   1 runner  staff    2229 Dec  9 17:19 detect.json
+drwxr-xr-x   3 runner  staff      96 Dec  9 17:19 logs
+-rw-------   1 runner  staff     151 Dec  9 17:19 mcp.json
+-rw-r--r--   1 runner  staff     262 Dec  9 17:19 model-pricing.json
+-rw-------   1 runner  staff     715 Dec  9 17:19 pontex-state.json
+-rw-------   1 runner  staff     976 Dec  9 17:19 settings.json
+--- log
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 检测到 user_version=0，迁移到 1（补齐缺失列并设置版本）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v1 到 v2（添加使用统计表和完整字段，重构 skills 表）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 已为表 providers 添加缺失列 cost_multiplier
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 已为表 providers 添加缺失列 limit_daily_usd
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 已为表 providers 添加缺失列 limit_monthly_usd
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 已为表 providers 添加缺失列 provider_type
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 已插入 243 条默认模型定价数据
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] skills 表已经是 v3 结构，跳过 v1 -> v2 迁移
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] proxy_config 已经是三行结构，跳过迁移
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v2 到 v3（Skills 统一管理架构）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] skills 表已经是 v3 结构，跳过迁移
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v3 到 v4（OpenCode 支持）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] v3 -> v4 迁移完成：已添加 OpenCode 支持
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v4 到 v5（计费模式支持）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] v4 -> v5 迁移完成：已添加计费模式与请求模型字段
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v5 到 v6（使用量聚合表 + Copilot 模板类型统一）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] v5 -> v6 迁移完成：已添加使用量日聚合表，统一 copilot 模板类型
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v6 到 v7（Skills 更新检测支持）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] v6 -> v7 迁移完成：已添加 content_hash 和 updated_at 列
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v7 到 v8（会话日志使用追踪 + 修正模型定价）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] v7 -> v8 迁移完成：data_source 列、session_log_sync 表、修正 13 个模型定价
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v8 到 v9（全面补充模型定价）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 已插入 243 条默认模型定价数据
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] v8 -> v9 迁移完成：已刷新全部模型定价数据
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v9 到 v10（添加 Hermes Agent 支持）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] v9 -> v10 迁移完成：已添加 Hermes Agent 支持
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v10 到 v11（usage_daily_rollups 保留 request_model 维度）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] v10 -> v11 迁移完成：usage_daily_rollups 已保留 request_model/pricing_model 维度
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v11 到 v12（添加项目 Profiles 表）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v12 到 v13（记录输入 token 缓存语义）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 已为表 usage_daily_rollups 添加缺失列 input_token_semantics
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v13 到 v14（添加 Grok Build 代理配置）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v14 到 v15（Skills/MCP 添加 Grok Build 支持）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v15 到 v16（重建 Codex 会话用量）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v16 到 v17（添加会话用量持久去重账本）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v17 到 v18（会话日志字节游标列）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 迁移数据库从 v19 到 v20（MCP 添加 Pi 支持）
+[2026-12-09][17:19:33][cc_switch_lib::database::schema][INFO] 已插入 243 条默认模型定价数据
+[2026-12-09][17:19:33][cc_switch_lib::database::dao::providers][INFO] ✓ Seeded official provider: Claude Official (claude)
+[2026-12-09][17:19:33][cc_switch_lib::database::dao::providers][INFO] ✓ Seeded official provider: Claude Desktop Official (claude-desktop)
+[2026-12-09][17:19:33][cc_switch_lib::database::dao::providers][INFO] ✓ Seeded official provider: OpenAI Official (codex)
+[2026-12-09][17:19:33][cc_switch_lib::database::dao::providers][INFO] ✓ Seeded official provider: Google Official (gemini)
+[2026-12-09][17:19:33][cc_switch_lib::database::dao::providers][INFO] ✓ Seeded official provider: Grok Official (grokbuild)
+[2026-12-09][17:19:33][cc_switch_lib::pontex::app][INFO] [PONTEX] PonteX One 0.14.0 · CC Switch 4.0.40 · https://api.ponte-x.com
+[2026-12-09][17:19:33][cc_switch_lib::pontex::media][INFO] [PONTEX] 媒体 MCP 在 127.0.0.1:47321
+[2026-12-09][17:19:33][cc_switch_lib::pontex::core][INFO] [PONTEX] 检测 codex：Missing，363 ms
+[2026-12-09][17:19:33][cc_switch_lib::pontex::core][INFO] [PONTEX] 检测 gemini-cli：Missing，374 ms
+[2026-12-09][17:19:33][cc_switch_lib::pontex::core][INFO] [PONTEX] 检测 grok-build：Missing，400 ms
+[2026-12-09][17:19:33][cc_switch_lib::pontex::core][INFO] [PONTEX] 检测 claude-code：Missing，414 ms
+[2026-12-09][17:19:33][cc_switch_lib::pontex::core][INFO] [PONTEX] 检测一轮：417 ms
+instances:        1
+--- log after link
+[2026-12-09][17:19:33][cc_switch_lib::pontex::core][INFO] [PONTEX] 检测 gemini-cli：Missing，374 ms
+[2026-12-09][17:19:33][cc_switch_lib::pontex::core][INFO] [PONTEX] 检测 grok-build：Missing，400 ms
+[2026-12-09][17:19:33][cc_switch_lib::pontex::core][INFO] [PONTEX] 检测 claude-code：Missing，414 ms
+[2026-12-09][17:19:33][cc_switch_lib::pontex::core][INFO] [PONTEX] 检测一轮：417 ms
+[2026-12-09][17:19:58][cc_switch_lib::pontex::app][INFO] [PONTEX] 收到安装请求: Skill { slug: "brandkit" }
+--- launch agent run
+started by launchd:        1
+SMOKE OK
