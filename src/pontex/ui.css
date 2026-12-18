@@ -180,7 +180,8 @@ main > section.key-screen { position: relative; isolation: isolate; overflow: cl
 .key-screen .key-row .btn.primary { transition: background-color .18s ease, color .18s ease; }
 .key-screen .link { margin-top: 16px; }
 /* 断行只落在标点、空格上，不把「所选」拆成两行；balance 让两行一样长 */
-.key-screen .note { margin-top: 32px; text-wrap: balance; word-break: keep-all; }
+/* 和输入框同宽（380），两侧对齐；不靠 text-wrap: balance（macOS 15 的 WebKit 不生效，英文会剩一个词单独一行） */
+.key-screen .note { max-width: 380px; margin-top: 32px; text-wrap: balance; word-break: keep-all; }
 .key-screen .note svg { display: inline-block; width: 12px; height: 12px; margin-right: 5px; vertical-align: -1.5px; }
 /* 支持的 Agent：不画分隔线，图标统一成灰（彩色的橙、绿、四色比品牌紫还抢眼），像一排「适用于」的标识 */
 .key-screen .supported { justify-content: center; align-self: stretch; margin-top: 18px; padding-top: 0; border-top: 0; color: var(--ink-3); font-size: 12.5px; gap: 8px 18px; }

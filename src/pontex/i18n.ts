@@ -19,7 +19,8 @@ const zh = {
   keyHelp: "还没有 Key？查看创建方法",
   next: "下一步",
   verifying: "正在验证…",
-  keyStored: "Key 只发往 api.ponte-x.com，并写进所选 Agent 的本机配置，以便关闭本软件后继续使用。",
+  // 只在「本机配置，」后换行（空格用不断行空格，第一个逗号后加 U+2060），两行意思各自完整，不会把「Agent」甩到行首。
+  keyStored: "Key\u00a0只发往\u00a0api.ponte-x.com，\u2060并写进所选\u00a0Agent\u00a0的本机配置，以便关闭本软件后继续使用。",
   planTitle: "选择要接入的 Agent",
   planLead: "可以随时切回原来的配置。",
   planBuiltin: "勾选的 Agent 会同时启用 PonteX 媒体生成，在 AI 工具箱里可以单独开关。",
@@ -531,7 +532,7 @@ const en: Dict = {
   keyHelp: "No key yet? See how to create one",
   next: "Next",
   verifying: "Verifying…",
-  keyStored: "Your key is sent only to api.ponte-x.com and saved in the local config of the agents you choose, so they keep working after this app closes.",
+  keyStored: "Your key is sent only to api.ponte-x.com and stored locally for the agents you choose, so they work after this\u00a0app\u00a0closes.",
   planTitle: "Choose agents to connect",
   planLead: "You can go back to your previous setup at any time.",
   planBuiltin: "Ticked agents also get PonteX Media, which you can switch on or off per agent in the AI Toolbox.",
