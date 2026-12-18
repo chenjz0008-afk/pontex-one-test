@@ -1,8 +1,9 @@
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { api, type AgentId, type KeyReport, type Outcome, type Snapshot } from "./api";
 import { list, outcomeText, reason, statusText, timeText, type T } from "./i18n";
 import { active, Bar, cancellable, phaseText, useInstaller } from "./Install";
 import { AgentIcon, Button, Notice } from "./ui";
+import lineMarkSvg from "@/assets/brand/pontex-mark-line.svg?raw";
 
 type Step =
   | { at: "key" }
@@ -10,11 +11,18 @@ type Step =
   | { at: "result"; outcomes: Outcome[] };
 
 /** 两步：先验证 Key，再列出会改什么，用户点头才写。 */
+/** Key 本身的问题：下一步都要去控制台（复制新 Key、充值、调额度）。 */
+export const CONSOLE_FIXES = ["INVALID_API_KEY", "API_KEY_REVOKED", "API_KEY_EXPIRED", "INSUFFICIENT_BALANCE", "PERIOD_LIMIT_EXCEEDED", "MEMBER_QUOTA_EXCEEDED", "WALLET_FROZEN"];
+
 export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onDone: () => void }) {
   const [step, setStep] = useState<Step>({ at: "key" });
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
+  /** Key 刚验证通过：背景的光亮一下再进下一步。 */
+  const [passed, setPassed] = useState(false);
   const [error, setError] = useState("");
+  // 这几种 Key 问题，下一步都是去控制台：提示旁边直接给按钮。
+  const [toConsole, setToConsole] = useState(false);
   const { progress, missing, install, dialog } = useInstaller(snapshot, t);
   // 默认全部接入；原来的配置会留底，随时切得回去。读不懂的不动。
   const [picked, setPicked] = useState<Set<AgentId>>(
@@ -32,8 +40,18 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
     setError("");
     try {
       const report = await api.checkKey(key);
-      if (report.usable) setStep({ at: "plan", report });
-      else setError(reason(t, report.reason));
+      if (report.usable) {
+        // 通过的一瞬间背景的光亮一下（约半秒）再进下一步，「接通了」看得见；减少动态效果时直接进。
+        if (!stillness()) {
+          setPassed(true);
+          await new Promise((done) => setTimeout(done, PASS_BEAT));
+          setPassed(false);
+        }
+        setStep({ at: "plan", report });
+      } else {
+        setError(reason(t, report.reason));
+        setToConsole(CONSOLE_FIXES.includes(report.reason ?? ""));
+      }
     } catch (cause) {
       setError(reason(t, String(cause)));
     } finally {
@@ -58,7 +76,8 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
 
   if (step.at === "key")
     return (
-      <section className="narrow hero">
+      <section className={passed ? "narrow hero key-screen passed" : "narrow hero key-screen"}>
+        <KeyHero />
         <h1>{t.connectTitle}</h1>
         <p className="lead">{t.connectLead}</p>
         <form onSubmit={(event) => void check(event)}>
@@ -78,6 +97,7 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
               onChange={(event) => {
                 setKey(event.target.value);
                 setError("");
+                setToConsole(false);
               }}
             />
             <Button kind="primary" type="submit" busy={busy} disabled={!key.trim()}>
@@ -85,11 +105,15 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
             </Button>
           </div>
         </form>
-        {error && <Notice tone="bad">{error}</Notice>}
+        {error && (
+          <Notice tone="bad" action={toConsole ? <Button kind="plain" onClick={() => void api.open("console")}>{t.consoleAction} ↗</Button> : undefined}>
+            {error}
+          </Notice>
+        )}
         <button type="button" className="link" onClick={() => void api.open("key")}>
           {t.keyHelp} →
         </button>
-        <p id="px-key-note" className="note">{t.keyStored}</p>
+        <p id="px-key-note" className="note"><LockGlyph />{t.keyStored}</p>
         <ul className="supported" aria-label={t.planTitle}>
           {snapshot.agents.map((agent) => (
             <li key={agent.id}><AgentIcon id={agent.id} />{agent.label}</li>
@@ -103,6 +127,7 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
       <section>
         <h1>{t.planTitle}</h1>
         <p className="lead">{t.planLead}</p>
+        <p className="lead-sub">{t.planBuiltin}</p>
         <ModelsNotice report={step.report} snapshot={snapshot} t={t} />
         {step.report.rotated_until && (
           <Notice tone="warn">{t.rotatedNotice(timeText(t, step.report.rotated_until))}</Notice>
@@ -227,4 +252,73 @@ function nowText(t: T, agent: Snapshot["agents"][number], picked: boolean): stri
     default:
       return t.planNow + t.planNowNative;
   }
+}
+
+/** 通过后停留多久再进下一步（和 ui.css 里 key-light-pass 的时长一致）。 */
+const PASS_BEAT = 480;
+const stillness = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/**
+ * 第一次见面的一屏：背后一大片淡淡的光，前面是线条画的品牌图形（空心，像桥的图纸）。
+ * 线和光同一组颜色（左蓝、中紫、右粉），像是光勾出来的。进场时线描一遍；Key 通过的一瞬间图形填满（桥接通了）。
+ * 光只用在这里，其余页面保持安静。纯装饰，读屏跳过。
+ */
+function KeyHero() {
+  return (
+    <div className="key-hero" aria-hidden>
+      <span className="key-light" />
+      <LineMark />
+    </div>
+  );
+}
+
+/** 线条版品牌图形的各段（pontex-mark-line.svg）：line 是要描的闭合轮廓（屋顶、两条腿），
+ *  tip 是两只手臂（左、右），solid 是原图的檐，只在图形填满时用。 */
+const PARTS = [...lineMarkSvg.matchAll(/data-part="(\w+)" d="([^"]+)"/g)].map((m) => ({ kind: m[1], d: m[2] }));
+const partsOf = (kind: string) => PARTS.filter((p) => p.kind === kind).map((p) => p.d);
+const OUTLINES = partsOf("line");
+const ARMS = partsOf("tip");
+const SOLID = [...OUTLINES, ...partsOf("solid")];
+
+/**
+ * 线条版的品牌图形（由 tools/pontex-line-mark.py 从原图算出来，不是机械描边）：
+ * - 屋顶、两条腿各是一条闭合的线，处处一样粗、没有断口；
+ * - 两只手臂各是一笔弧线：原图里檐的上沿和腿的上沿在腿外角同一点、同一斜率，所以手臂就是腿上沿往外延伸的那段，
+ *   从尖端一路扫到腿内侧的弯钩，一条线连到底；在腿外角和其余的线一样粗，往尖端收细；
+ * - 进场：线描一遍，两只手臂随后从腿外角向外伸出；Key 通过：填满，和原图一模一样。
+ * 只有描线那一秒用虚线技巧，描完就是一整条实线。
+ */
+function LineMark() {
+  const id = useId().replace(/:/g, "");
+  const ink = `url(#${id}g)`;
+  return (
+    <svg className="key-line" viewBox="-3 -3 189 155">
+      <defs>
+        <linearGradient id={`${id}g`} gradientUnits="userSpaceOnUse" x1="0" y1="20" x2="183" y2="130">
+          <stop offset="0" className="kl-1" />
+          <stop offset=".5" className="kl-2" />
+          <stop offset="1" className="kl-3" />
+        </linearGradient>
+      </defs>
+      <g className="kl-fill" fill={ink}>
+        {SOLID.map((d) => <path key={d} d={d} />)}
+      </g>
+      <g className="kl-stroke" fill="none" stroke={ink} strokeLinejoin="round">
+        {OUTLINES.map((d) => <path key={d} d={d} pathLength={1} />)}
+      </g>
+      <g fill={ink}>
+        {ARMS.map((d, i) => <path key={d} className={i < ARMS.length / 2 ? "kl-arm kl-arm-l" : "kl-arm kl-arm-r"} d={d} />)}
+      </g>
+    </svg>
+  );
+}
+
+/** 「Key 只发往…」前面的小锁：一眼看出这句是讲安全的。 */
+function LockGlyph() {
+  return (
+    <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" aria-hidden>
+      <rect x="2.25" y="5.25" width="7.5" height="5.25" rx="1.25" />
+      <path d="M4 5.25V3.75a2 2 0 0 1 4 0v1.5" />
+    </svg>
+  );
 }

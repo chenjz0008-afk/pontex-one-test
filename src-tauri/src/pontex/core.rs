@@ -187,6 +187,13 @@ impl Core {
         self.locked().media.clone()
     }
 
+    /// 用户让这个 Agent 接入了 PonteX：主模型正走 PonteX（WorkBuddy 是添加了 PonteX 模型），
+    /// 或者接入时勾了它、它还没装好或还在等模型开通。PonteX 内置工具只替这些 Agent 打开。
+    pub fn joined(&self, id: AgentId) -> bool {
+        let state = self.store().agent(id);
+        state.wants || state.no_model || live::read(id).is_pontex()
+    }
+
     pub fn edit_media(&self, change: impl FnOnce(&mut MediaState)) -> Result<(), String> {
         self.edit(|store| change(&mut store.media))
     }
@@ -762,6 +769,10 @@ impl Core {
         let mut outcomes = Vec::new();
         for id in targets {
             let done = self.disconnect_one(id);
+            // 单个还原到接入前：One 自动替它打开的 PonteX 内置工具一起撤掉（全部断开在下面整条删掉）。
+            if done.is_ok() && only.is_some() {
+                super::media::setup::forget(self, id);
+            }
             outcomes.push(self.finish(id, "restored", done.map(|()| None)));
         }
         // 一个个还原到最后一个，和全部断开是一回事。
@@ -777,6 +788,7 @@ impl Core {
                 store.models.clear();
                 store.gemini = None;
                 store.media.enabled_once.clear();
+                store.media.auto.clear();
             });
             forget_backups();
         }

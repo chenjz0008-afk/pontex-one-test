@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Notify;
 
-use super::gateway::{self, Body, Gateway, Payload, Pickup, Sent};
+use super::gateway::{self, Body, Charge, Gateway, Payload, Pickup, Rejection, Sent};
+use super::policy::Seconds;
 use super::super::upstream;
 use super::Media;
 
@@ -116,9 +117,41 @@ pub struct Generation {
     /// 转写出来的文字；音乐带歌词时是歌词。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// 扣费状态（`/v1/usage` 的 status）：charged、covered、zero、unpriced、pending。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
     pub created_at: i64,
+    /// 发出这次生成的 Key 的指纹：换了 Key 时不拿新 Key 去查旧任务（查不到会被误当成丢了）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    /// 型号是 PonteX 推荐的（没点名、也不是用户固定的）：这会儿用不了时可以改用备选。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+    /// 还能改用的备选，按顺序。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallbacks: Vec<Alternative>,
+    /// One 替 Agent 填的参数（比如视频时长）：只有这些可以按网关的要求改，Agent 给的一律不动。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub defaulted: Vec<String>,
+    /// 视频查询暂停了（Key 失效或换了）：连回原来的 Key 后接着查。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// 视频实际按几秒做（交给网关的时长）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u32>,
+    /// 「注意」里关于时长的那一句：时长再改时换掉它，不留前后矛盾的两句。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fitted: Option<String>,
+}
+
+/// 一个备选型号，以及改用它时 One 该替 Agent 填的参数。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Alternative {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
 }
 
 impl Generation {
@@ -139,9 +172,50 @@ impl Generation {
             note: None,
             cost: None,
             text: None,
+            billing: None,
             error: None,
             created_at: chrono::Utc::now().timestamp(),
+            key: String::new(),
+            auto: false,
+            fallbacks: Vec::new(),
+            defaulted: Vec::new(),
+            paused: false,
+            seconds: None,
+            fitted: None,
         }
+    }
+
+    /// 说明这次按几秒做（替换掉之前关于时长的说明）。
+    pub fn note_duration(&mut self, note: &str) {
+        if let (Some(old), Some(text)) = (self.fitted.take(), self.note.as_mut()) {
+            *text = text.replacen(&old, "", 1);
+        }
+        self.add_note(note);
+        self.fitted = Some(note.to_string());
+    }
+
+    /// Agent 给的时长（没给是 `None`）。0、负数和提交时一样当没给（提交时已经按没给处理、用了默认时长）。
+    fn asked_seconds(&self) -> Option<f64> {
+        self.params.get("duration").and_then(Value::as_f64).filter(|s| s.is_finite() && *s > 0.0)
+    }
+
+    /// Key 连回来、接着做了：去掉「暂停」那句，免得做完的结果还叫人重新连接。
+    fn resume(&mut self) {
+        self.paused = false;
+        if let Some(text) = self.note.as_mut() {
+            *text = text.replacen(PAUSED, "", 1);
+        }
+        if self.note.as_deref().is_some_and(str::is_empty) {
+            self.note = None;
+        }
+    }
+
+    /// 往「注意」里加一句（已有的保留）。
+    pub fn add_note(&mut self, note: &str) {
+        self.note = Some(match self.note.take() {
+            Some(old) if !old.is_empty() => format!("{old}{note}"),
+            _ => note.to_string(),
+        });
     }
 }
 
@@ -240,7 +314,19 @@ impl Jobs {
 }
 
 const NOT_SENT: &str = "上次没有发出去，没有扣费，可以重新生成。";
-const NETWORK: &str = "连不上 PonteX，这次没有扣费。请检查网络后再试。";
+const REFUNDED: &str = "这次没有生成成功，费用已自动退回，可以重新生成。";
+const NETWORK: &str = "连不上 PonteX，这次没有发出去，没有扣费。请检查网络后再试。";
+const PAUSED: &str = "PonteX One 里的 Key 失效或换了一把：这次生成还在 PonteX 上，用原来的 Key 重新连接后会接着取，不要重新生成。";
+
+pub const GENERATIONS: &str = "/v1/images/generations";
+pub const EDITS: &str = "/v1/images/edits";
+/// 出图接口的请求体上限（网关：16 MiB），留一点余量。
+const GENERATIONS_LIMIT: usize = 16 * 1024 * 1024 - 64 * 1024;
+/// 改图接口的请求体上限（网关：32 MiB），留一点余量。
+pub const EDITS_LIMIT: usize = 32 * 1024 * 1024 - 64 * 1024;
+/// 跟随推荐时，一次生成最多改用几次备选。
+const MAX_SWITCHES_IMAGE: usize = 2;
+const MAX_SWITCHES_VIDEO: usize = 1;
 
 /// 开始一次生成：记录先落盘，再在后台请求网关。`body` 是完整的请求体，只留在内存里（可能带着参考图、音频）。
 pub fn start(media: &Arc<Media>, generation: Generation, body: Body) -> String {
@@ -278,29 +364,62 @@ pub fn resume(media: &Arc<Media>) {
     let running: Vec<Generation> =
         media.jobs.locked().iter().filter(|g| g.status == Status::Running).cloned().collect();
     for generation in running {
-        let media = media.clone();
-        tauri::async_runtime::spawn(async move {
-            let id = generation.id.clone();
-            let request_id = generation.request_id.clone();
-            let result = match media.gateway() {
-                Ok(_) if request_id.is_empty() => Err(NOT_SENT.into()),
-                Ok(gw) => match (generation.kind, generation.job.clone()) {
-                    (Kind::Video, Some(job)) => poll(&media, &gw, &id, &job).await,
-                    (Kind::Video, None) if charged(&gw, &request_id).await => Err(gateway::lost(&request_id)),
-                    (Kind::Video, None) => Err(NOT_SENT.into()),
-                    (_, _) => match gw.pickup(&request_id).await {
-                        Pickup::Ready(payload) => deliver(&media, &gw, &id, payload).await,
-                        Pickup::NotReceived => Err(NOT_SENT.into()),
-                        Pickup::Failed(error) => Err(error),
-                    },
-                },
-                Err(error) => Err(error),
-            };
-            if let Err(error) = result {
-                media.jobs.fail(&id, error);
-            }
-        });
+        carry_on(media, generation);
     }
+}
+
+/// 暂停了的生成：Key 连回来了就接着查（查询结果时顺手调用）。
+pub fn revive(media: &Arc<Media>, id: &str) {
+    if let Some(generation) = media.jobs.get(id).filter(|g| g.status == Status::Running && g.paused) {
+        let same_key = media.gateway().is_ok_and(|gw| generation.key.is_empty() || gw.key_id() == generation.key);
+        if same_key {
+            media.jobs.update(id, Generation::resume);
+            carry_on(media, generation);
+        }
+    }
+}
+
+fn carry_on(media: &Arc<Media>, generation: Generation) {
+    let media = media.clone();
+    tauri::async_runtime::spawn(async move {
+        let id = generation.id.clone();
+        let request_id = generation.request_id.clone();
+        let gw = match media.gateway() {
+            Ok(gw) => gw,
+            // 还没连 Key：等连上后查询时再接着做，不当作失败。
+            Err(_) => return pause(&media, &id),
+        };
+        if !generation.key.is_empty() && gw.key_id() != generation.key {
+            return pause(&media, &id);
+        }
+        let result = match (generation.kind, generation.job.clone()) {
+            _ if request_id.is_empty() => Err(NOT_SENT.into()),
+            (Kind::Video, Some(job)) => poll(&media, &gw, &id, &job).await,
+            (Kind::Video, None) => match settled(&gw, &request_id).await {
+                Charge::None => Err(NOT_SENT.into()),
+                Charge::Refunded => Err(REFUNDED.into()),
+                _ => Err(gateway::lost(&request_id)),
+            },
+            (_, _) => match gw.pickup(&request_id).await {
+                Pickup::Ready(payload) => deliver(&media, &gw, &id, payload).await,
+                Pickup::NotReceived => Err(NOT_SENT.into()),
+                Pickup::Refunded => Err(REFUNDED.into()),
+                Pickup::Lost => Err(gateway::lost(&request_id)),
+            },
+        };
+        if let Err(error) = result {
+            media.jobs.fail(&id, error);
+        }
+    });
+}
+
+fn pause(media: &Media, id: &str) {
+    media.jobs.update(id, |g| {
+        g.paused = true;
+        if !g.note.as_deref().is_some_and(|n| n.contains(PAUSED)) {
+            g.add_note(PAUSED);
+        }
+    });
 }
 
 fn begin_attempt(media: &Media, id: &str) -> String {
@@ -310,14 +429,22 @@ fn begin_attempt(media: &Media, id: &str) -> String {
     request_id
 }
 
-/// 一问一答的生成（图片、配音、音乐、转写）。只在确定网关没收到时重发；被限流（已退回）时排队再交。
+/// 一问一答的生成（图片、配音、音乐、转写）。
+///
+/// - 只在确定网关没收到时重发（没连上，或取件和扣费记录都查不到 2 分钟）；
+/// - 被限流（网关已退回）时按它说的时间排队再交；
+/// - 带参考图走改图接口被拒（扣费前）时，改走出图接口一次，并记住这个型号该走哪个；
+/// - 跟随推荐的型号这会儿用不了、并且确定没扣费时，改用备选。
 async fn sync(media: &Arc<Media>, gw: &Gateway, id: &str, endpoint: &str, mut body: Body) -> Result<(), String> {
     let started = Instant::now();
+    let mut endpoint = endpoint.to_string();
     let mut unreached = 0;
     let mut reformatted = false;
+    let mut negotiated = false;
+    let mut switches = 0;
     loop {
         let request_id = begin_attempt(media, id);
-        let result = match gw.send(endpoint, &body, &request_id, 130).await {
+        let result = match gw.send(&endpoint, &body, &request_id, 130).await {
             // 回复读到一半断了：网关已经扣费、暂存了结果，凭请求号取，绝不重发。
             Sent::Reply(response) if response.status().is_success() => match Payload::read(response).await {
                 Ok(payload) => Pickup::Ready(payload),
@@ -329,24 +456,49 @@ async fn sync(media: &Arc<Media>, gw: &Gateway, id: &str, endpoint: &str, mut bo
             }
             // 太忙（配音这类型号全平台共用限速）：网关已全额退回。按它说的时间排队再交，不打扰用户。
             Sent::Reply(response) if response.status().as_u16() == 429 && started.elapsed() < QUEUE_LIMIT => {
-                let wait = response
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.trim().parse::<u64>().ok())
-                    .unwrap_or(10)
-                    .clamp(2, 120);
-                tokio::time::sleep(Duration::from_secs(wait)).await;
+                tokio::time::sleep(gateway::retry_after(&response).unwrap_or(Duration::from_secs(10))).await;
                 continue;
             }
             Sent::Reply(response) => {
-                let rejection = gateway::Rejection::read(response).await;
+                let rejection = Rejection::read(response).await;
                 // 配音格式这个型号不认（扣费前就拒了）：Agent 没指定格式时去掉它，用型号自己的格式再交一次。
                 if !reformatted && rejection.format_unsupported() && drop_default_format(media, id, &mut body) {
                     reformatted = true;
                     continue;
                 }
-                return Err(rejection.explain());
+                // 这个型号的参考图不走改图接口（扣费前就拒了）：改走出图接口一次。
+                if !negotiated && rejection.wrong_endpoint() && endpoint == EDITS {
+                    negotiated = true;
+                    if let Some(json) = body.json_mut() {
+                        match to_generations(json) {
+                            Ok(()) => {
+                                endpoint = GENERATIONS.into();
+                                remember_endpoint(media, gw, id, GENERATIONS);
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                }
+                // 尺寸、画质这个型号不收（扣费前就拒了）：拿掉它，让模型按自己的出，再交一次。
+                if let Some(field) = rejection.unsupported_image_field() {
+                    if let Some(note) = relax_image(media, id, &mut body, field) {
+                        if !note.is_empty() {
+                            media.jobs.update(id, |g| g.add_note(&note));
+                        }
+                        continue;
+                    }
+                }
+                let charge = gw.charge_after_failure(&request_id, &rejection).await;
+                if rejection.model_unavailable() && charge.free() && switches < MAX_SWITCHES_IMAGE {
+                    if let Some(next) = switch_model(media, id, &mut body, charge) {
+                        switches += 1;
+                        negotiated = false;
+                        endpoint = next;
+                        continue;
+                    }
+                }
+                return Err(format!("{}{}", rejection.explain(), charge.failed_line(&request_id)));
             }
             Sent::Unreached => Pickup::NotReceived,
             Sent::Unknown => gw.pickup(&request_id).await,
@@ -355,9 +507,181 @@ async fn sync(media: &Arc<Media>, gw: &Gateway, id: &str, endpoint: &str, mut bo
             Pickup::Ready(payload) => return deliver(media, gw, id, payload).await,
             Pickup::NotReceived if unreached < 1 => unreached += 1,
             Pickup::NotReceived => return Err(NETWORK.into()),
-            Pickup::Failed(error) => return Err(error),
+            Pickup::Refunded => {
+                if switches < MAX_SWITCHES_IMAGE {
+                    if let Some(next) = switch_model(media, id, &mut body, Charge::Refunded) {
+                        switches += 1;
+                        negotiated = false;
+                        endpoint = next;
+                        continue;
+                    }
+                }
+                return Err(REFUNDED.into());
+            }
+            Pickup::Lost => return Err(gateway::lost(&request_id)),
         }
     }
+}
+
+/// 参考图从改图接口的写法（`images`）改成出图接口的写法（`input_references`）。带 mask 的不改（遮罩只有改图接口认）；
+/// 改完超过出图接口的上限也不改，说清楚怎么办。
+fn to_generations(json: &mut Value) -> Result<(), String> {
+    if json.get("mask").is_some_and(|m| !m.is_null()) {
+        return Err("这个模型不支持带遮罩（mask）改图：去掉 mask，或用 pontex_list_models 换一个模型。".into());
+    }
+    place_refs(json, GENERATIONS);
+    if serde_json::to_vec(json).map(|b| b.len()).unwrap_or(0) > GENERATIONS_LIMIT {
+        return Err("参考图加起来太大（这个模型最多约 16 MB），这次没有生成，没有扣费。把参考图压缩到每张 1 MB 左右再试。".into());
+    }
+    Ok(())
+}
+
+/// 把请求体里的参考图（不管原来是哪种写法）改成这个接口认的写法。
+pub fn place_refs(json: &mut Value, endpoint: &str) {
+    let Some(object) = json.as_object_mut() else { return };
+    let mut urls = Vec::new();
+    for field in ["images", "input_references"] {
+        for item in object.remove(field).and_then(|v| v.as_array().cloned()).unwrap_or_default() {
+            let url = item["image_url"].as_str().or_else(|| item["image_url"]["url"].as_str());
+            if let Some(url) = url {
+                urls.push(url.to_string());
+            }
+        }
+    }
+    if urls.is_empty() {
+        return;
+    }
+    let refs: Vec<Value> = match endpoint {
+        GENERATIONS => urls.iter().map(|u| serde_json::json!({ "type": "image_url", "image_url": { "url": u } })).collect(),
+        _ => urls.iter().map(|u| serde_json::json!({ "image_url": u })).collect(),
+    };
+    let field = if endpoint == GENERATIONS { "input_references" } else { "images" };
+    object.insert(field.into(), Value::Array(refs));
+}
+
+/// 记下这个型号的参考图走出图接口，下次直接走对的。
+fn remember_endpoint(media: &Media, gw: &Gateway, id: &str, endpoint: &str) {
+    let Some(model) = media.jobs.get(id).map(|g| g.model) else { return };
+    media.jobs.update(id, |g| g.endpoint = endpoint.into());
+    let key = format!("{}|{model}", gw.key_id());
+    if let Err(error) = media.core.edit_media(|m| {
+        m.endpoints.insert(key, endpoint.into());
+    }) {
+        log::warn!("[PONTEX] 记不下 {model} 该走的接口: {error}");
+    }
+}
+
+/// 带参考图时这个型号先走哪个接口：协商过的照记下的走，没协商过的先走改图接口（gpt-image 一直这样走，能用的路不动）。
+pub fn image_endpoint(media: &Media, key_id: &str, model: &str, has_refs: bool) -> &'static str {
+    if !has_refs {
+        return GENERATIONS;
+    }
+    match media.core.media_state().endpoints.get(&format!("{key_id}|{model}")).map(String::as_str) {
+        Some(GENERATIONS) => GENERATIONS,
+        _ => EDITS,
+    }
+}
+
+/// 跟随推荐的型号这会儿用不了：改用下一个备选，在「注意」里说明。返回新的接口路径；没有备选可用时 `None`。
+fn switch_model(media: &Media, id: &str, body: &mut Body, charge: Charge) -> Option<String> {
+    let generation = media.jobs.get(id).filter(|g| g.auto)?;
+    let next = generation.fallbacks.first()?.clone();
+    let json = body.json_mut()?;
+    json["model"] = Value::String(next.model.clone());
+    let endpoint = match generation.kind {
+        Kind::Image => {
+            let has_refs = json.get("images").or_else(|| json.get("input_references")).is_some();
+            let endpoint = image_endpoint(media, &generation.key, &next.model, has_refs);
+            place_refs(json, endpoint);
+            endpoint.to_string()
+        }
+        Kind::Video => {
+            let (seconds, _) = fit_duration(media, &generation.key, &next.model, generation.asked_seconds());
+            json["duration"] = serde_json::json!(seconds);
+            generation.endpoint.clone()
+        }
+        _ => generation.endpoint.clone(),
+    };
+    // 画质是 One 替 Agent 填的：换成新型号的默认档（没有就不写）。
+    if generation.kind == Kind::Image && generation.defaulted.iter().any(|d| d == "quality") {
+        match media.default_quality(&next.model) {
+            Some(quality) => json["quality"] = Value::String(quality),
+            None => {
+                json.as_object_mut().map(|o| o.remove("quality"));
+            }
+        }
+    }
+    let fitted = (generation.kind == Kind::Video).then(|| fit_duration(media, &generation.key, &next.model, generation.asked_seconds()));
+    let money = if charge == Charge::Refunded { "费用已自动退回" } else { "没有扣费" };
+    let note = format!("{} 这会儿用不了（{money}），已改用 {}。", generation.model, next.model);
+    log::info!("[PONTEX] 生成 {id}: {note}");
+    media.jobs.update(id, |g| {
+        g.model = next.model.clone();
+        g.endpoint = endpoint.clone();
+        g.fallbacks.remove(0);
+        g.job = None;
+        g.add_note(&note);
+        if let Some((seconds, _)) = &fitted {
+            g.seconds = Some(*seconds);
+        }
+        match fitted.as_ref().map(|(_, note)| note) {
+            Some(Some(note)) => g.note_duration(note),
+            // 新型号做得了要的时长：之前关于时长的说明不再成立。
+            Some(None) => {
+                if let (Some(old), Some(text)) = (g.fitted.take(), g.note.as_mut()) {
+                    *text = text.replacen(&old, "", 1);
+                }
+            }
+            None => {}
+        }
+    });
+    Some(endpoint)
+}
+
+/// 出图请求里拿掉这个型号不收的字段，回要写进「注意」的话（One 替 Agent 填的不用说，回空串）；请求里没有这个字段回 `None`。
+fn relax_image(media: &Media, id: &str, body: &mut Body, field: &str) -> Option<String> {
+    let json = body.json_mut()?.as_object_mut()?;
+    let removed = json.remove(field)?;
+    if field == "size" {
+        json.remove("resolution");
+    }
+    let generation = media.jobs.get(id)?;
+    if generation.defaulted.iter().any(|d| d == field) {
+        return Some(String::new());
+    }
+    let value = removed.as_str().unwrap_or_default();
+    Some(match field {
+        "size" => format!("{} 不收 {value} 这个尺寸，按它自己的尺寸出：比例不对时裁切。", generation.model),
+        _ => format!("{} 不收 {value} 这个画质，按它的默认画质出。", generation.model),
+    })
+}
+
+/// 一次视频提交里，按网关说的改参数（时长、分辨率、比例）最多改几次：都是扣费前被拒、不花钱。
+const MAX_CORRECTIONS: u32 = 3;
+
+/// 视频的分辨率、画面比例换成能做的里最接近的：分辨率按数值最近（一样近取低的，省钱）；比例按形状最近。
+fn closest(field: &str, asked: &str, allowed: &[String]) -> Option<String> {
+    // 720p → 720；1K、2K、4K 按常见的短边算。
+    let resolution = |v: &str| -> Option<f64> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "1k" => Some(1080.0),
+            "2k" => Some(1440.0),
+            "4k" => Some(2160.0),
+            other => other.trim_end_matches('p').parse().ok(),
+        }
+    };
+    let ratio = |v: &str| -> Option<f64> {
+        let (w, h) = v.split_once(':')?;
+        let (w, h): (f64, f64) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
+        (w > 0.0 && h > 0.0).then(|| (w / h).ln())
+    };
+    let measure = |v: &str| if field == "resolution" { resolution(v) } else { ratio(v) };
+    let want = measure(asked)?;
+    allowed
+        .iter()
+        .filter_map(|v| measure(v).map(|m| (v, (m - want).abs(), m)))
+        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))
+        .map(|(v, _, _)| v.clone())
 }
 
 /// 配音请求里的格式是我们替 Agent 填的（mp3）：拿掉它，返回 true。Agent 自己指定的不动。
@@ -370,8 +694,8 @@ fn drop_default_format(media: &Media, id: &str, body: &mut Body) -> bool {
 }
 
 /// 从同步生成的回复里取出成品存好。
-async fn deliver(media: &Media, gw: &Gateway, id: &str, payload: Payload) -> Result<(), String> {
-    record_cost(media, gw, id).await;
+async fn deliver(media: &Arc<Media>, gw: &Gateway, id: &str, payload: Payload) -> Result<(), String> {
+    let charge = record_cost(media, gw, id).await;
     let generation = media.jobs.get(id).ok_or("记录不见了")?;
     let result = match generation.kind {
         Kind::Speech => deliver_speech(media, id, payload),
@@ -379,9 +703,9 @@ async fn deliver(media: &Media, gw: &Gateway, id: &str, payload: Payload) -> Res
         Kind::Transcript => deliver_transcript(media, id, payload),
         _ => deliver_images(media, gw, id, payload).await,
     };
-    // 网关在转给模型之前就扣了费，回复里没有成品时不一定退：照实际扣的说，不笼统说「不收费」。
+    // 网关在转给模型之前就扣了费，回复里没有成品时不一定退：照扣费记录说，不笼统说「不收费」。
     result.map_err(|error| match error.starts_with(NOTHING) {
-        true => format!("{error}{}", empty_charge(generation.cost)),
+        true => format!("{error}{}", empty_charge(charge, &generation.request_id)),
         false => error,
     })
 }
@@ -389,10 +713,13 @@ async fn deliver(media: &Media, gw: &Gateway, id: &str, payload: Payload) -> Res
 /// 回复里没有成品时的说法都以它开头。
 const NOTHING: &str = "没有拿到";
 
-fn empty_charge(cost: Option<f64>) -> String {
-    match cost.filter(|c| *c > 0.0) {
-        Some(cost) => format!("这次扣了 ◆{}，以控制台的请求明细为准；可以重试，费用有疑问请联系客服。", super::handlers::money(cost)),
-        None => "这次没有扣费，可以直接重试。".into(),
+fn empty_charge(charge: Charge, request_id: &str) -> String {
+    match charge {
+        Charge::Charged(amount) if amount > 0.0 => format!(
+            "这次扣了 ◆{}：请用户凭请求号 {request_id} 联系 PonteX 客服核实，不要原样重试。",
+            super::handlers::money(amount)
+        ),
+        other => other.failed_line(request_id),
     }
 }
 
@@ -415,8 +742,26 @@ async fn deliver_images(media: &Media, gw: &Gateway, id: &str, payload: Payload)
     if files.is_empty() {
         return Err(EMPTY.into());
     }
+    // 有的型号自己定尺寸（gpt-image-2 要 1024x1024 实际出 1199x1312）：比例和要的不同时提醒，免得放进固定版位才发现。
+    let asked = generation.params.get("size").and_then(Value::as_str);
+    if let Some(note) = asked.zip(body["size"].as_str()).and_then(|(asked, made)| size_note(asked, made)) {
+        media.jobs.update(id, |g| g.add_note(&note));
+    }
     media.jobs.finish(id, files);
     Ok(())
+}
+
+/// 实际出的图和要的比例差得明显（超过 3%）时的提醒。
+fn size_note(asked: &str, made: &str) -> Option<String> {
+    let dims = |text: &str| -> Option<(f64, f64)> {
+        let (w, h) = text.trim().split_once(['x', 'X', '*', '×'])?;
+        let (w, h): (f64, f64) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
+        (w > 0.0 && h > 0.0).then_some((w, h))
+    };
+    let ((aw, ah), (mw, mh)) = (dims(asked)?, dims(made)?);
+    ((aw / ah) / (mw / mh) - 1.0).abs().gt(&0.03).then(|| {
+        format!("要的是 {asked}，模型实际出的是 {made}（比例不同）：放进固定尺寸的位置前先裁切。")
+    })
 }
 
 /// 配音的回复就是音频本身。
@@ -582,11 +927,15 @@ async fn video(media: &Arc<Media>, gw: &Gateway, id: &str, body: &Value) -> Resu
         media.jobs.update(id, |g| g.job = Some(recorded));
         match outcome(gw, &job).await {
             Ended::Succeeded => return save_video(media, gw, id, &job).await,
+            Ended::Paused => {
+                pause(media, id);
+                return Ok(());
+            }
             // 有的线路扣费前查不出模型出不出声音，要等上游拒绝（网关全额退回）才知道：默认带声音的改成无声再交一次。
-            Ended::Failed(view) if refused_audio(&view) && go_silent(media, id) => {
+            Ended::Failed(view) if gateway::refused_audio(&view) && go_silent(media, id) => {
                 body["generate_audio"] = Value::Bool(false);
             }
-            Ended::Failed(view) if refused_audio(&view) && wants_audio(media, id) => return Err(NEEDS_OTHER_MODEL.into()),
+            Ended::Failed(view) if gateway::refused_audio(&view) && wants_audio(media, id) => return Err(NEEDS_OTHER_MODEL.into()),
             Ended::Failed(view) => return Err(failure(&view)),
         }
     }
@@ -599,8 +948,14 @@ fn wants_audio(media: &Media, id: &str) -> bool {
 /// 交给网关，拿到任务号。
 async fn submit(media: &Arc<Media>, gw: &Gateway, id: &str, body: &mut Value) -> Result<String, String> {
     let started = Instant::now();
+    let mut corrections = 0;
+    let mut switches = 0;
+    // 中台 R7（按请求号去重）上线并在后台声明后：提交时断线、钱已经记上的，用同一个请求号再交一次，
+    // 网关认出是同一单，交回原来的任务号，不会再扣一次。没声明时一律不重交（见下面 Sent::Unknown）。
+    let mut same_again: Option<String> = None;
+    let mut resent = false;
     loop {
-        let request_id = begin_attempt(media, id);
+        let request_id = same_again.take().unwrap_or_else(|| begin_attempt(media, id));
         match gw.post("/v1/videos", body, &request_id, 120).await {
             Sent::Reply(response) if response.status().is_success() => {
                 let view: Value = response.json().await.map_err(|_| gateway::lost(&request_id))?;
@@ -613,9 +968,11 @@ async fn submit(media: &Arc<Media>, gw: &Gateway, id: &str, body: &mut Value) ->
             {
                 tokio::time::sleep(Duration::from_secs(20)).await;
             }
-            // 扣费前的预检拒绝都没扣费：声音对不上的按上面的规则处理，其余照实说。
+            Sent::Reply(response) if response.status().as_u16() == 429 && started.elapsed() < QUEUE_LIMIT => {
+                tokio::time::sleep(gateway::retry_after(&response).unwrap_or(Duration::from_secs(10))).await;
+            }
             Sent::Reply(response) => {
-                let rejection = gateway::Rejection::read(response).await;
+                let rejection = Rejection::read(response).await;
                 if rejection.no_audio() && wants_audio(media, id) {
                     if !go_silent(media, id) {
                         return Err(NEEDS_OTHER_MODEL.into());
@@ -626,20 +983,102 @@ async fn submit(media: &Arc<Media>, gw: &Gateway, id: &str, body: &mut Value) ->
                 if rejection.audio_only() && !wants_audio(media, id) {
                     return Err(AUDIO_ONLY.into());
                 }
-                return Err(rejection.explain());
+                let charge = gw.charge_after_failure(&request_id, &rejection).await;
+                // 分辨率、画面比例这个型号做不了（扣费前就拒了，网关说了能做哪些）：换成最接近的再交，说明。
+                if let Some((field, allowed)) = rejection.allowed_values().filter(|_| corrections < MAX_CORRECTIONS) {
+                    let asked = body[field].as_str().unwrap_or_default().to_string();
+                    if let Some(choice) = closest(field, &asked, &allowed).filter(|c| *c != asked && charge.free()) {
+                        corrections += 1;
+                        body[field] = serde_json::json!(choice);
+                        let model = body["model"].as_str().unwrap_or_default().to_string();
+                        let list = allowed.join("、");
+                        let note = if field == "resolution" {
+                            format!("{model} 只做 {list}，按 {choice} 生成、按 {choice} 计费。")
+                        } else {
+                            format!("{model} 只做 {list} 的画面，按 {choice} 生成；要 {asked} 的话裁切。")
+                        };
+                        media.jobs.update(id, |g| g.add_note(&note));
+                        continue;
+                    }
+                }
+                // 时长这个型号做不了（网关预检，或上游拒绝、已退回）：记住它能做的，换成最合适的再交一次。
+                // Agent 给的时长也换（宁长不短），结果里说清楚按几秒做、按几秒收费。最多改两次，钱没退回不重交。
+                if let Some(seconds) = rejection.seconds().filter(|_| corrections < MAX_CORRECTIONS) {
+                    let model = body["model"].as_str().unwrap_or_default().to_string();
+                    let key = media.jobs.get(id).map(|g| g.key).unwrap_or_default();
+                    media.learn_seconds(&key, &model, seconds.clone());
+                    let asked = media.jobs.get(id).and_then(|g| g.asked_seconds());
+                    let fitted = seconds.fit(asked.unwrap_or_else(|| media.default_seconds(&model)));
+                    if body["duration"].as_f64() != Some(f64::from(fitted)) && charge.free() {
+                        corrections += 1;
+                        body["duration"] = serde_json::json!(fitted);
+                        let note = duration_note(&model, asked, fitted, Some(&seconds));
+                        media.jobs.update(id, |g| {
+                            g.seconds = Some(fitted);
+                            g.note_duration(&note);
+                        });
+                        continue;
+                    }
+                }
+                if rejection.model_unavailable() && charge.free() && switches < MAX_SWITCHES_VIDEO {
+                    let mut wrapped = Body::Json(body.clone());
+                    if switch_model(media, id, &mut wrapped, charge).is_some() {
+                        if let Body::Json(json) = wrapped {
+                            *body = json;
+                        }
+                        switches += 1;
+                        corrections = 0;
+                        continue;
+                    }
+                }
+                return Err(format!("{}{}", rejection.explain(), charge.failed_line(&request_id)));
             }
             Sent::Unreached if started.elapsed() < Duration::from_secs(60) => {
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
             Sent::Unreached => return Err(NETWORK.into()),
-            // 不知道网关收到没有：问到确切答案为止。没收到或已退回才重交，收到了绝不重交。
-            Sent::Unknown => {
-                if charged(gw, &request_id).await {
-                    return Err(gateway::lost(&request_id));
+            // 不知道网关收到没有：问到确切答案为止。没收到或已退回才重交，收到了绝不重交（视频的提交结果没法凭请求号取回）。
+            Sent::Unknown => match settled(gw, &request_id).await {
+                Charge::None | Charge::Refunded => {}
+                _ if !resent && media.feature("media_idempotent_retry") => {
+                    resent = true;
+                    same_again = Some(request_id);
                 }
-            }
+                _ => return Err(gateway::lost(&request_id)),
+            },
         }
     }
+}
+
+/// 这次交给网关的时长（整秒，网关和上游都只收整秒）。返回秒数，和 Agent 给的时长被改了时要说的话。
+/// - Agent 给了时长：只有这把 Key 上网关明确说过做不了，才换成最合适的（宁长不短）；否则照交，不拿配置去猜、不多收钱。
+/// - One 来填：按这把 Key 学到的、没有就按配置里写的能做的时长，挑最接近默认时长的。
+pub fn fit_duration(media: &Media, key: &str, model: &str, asked: Option<f64>) -> (u32, Option<String>) {
+    let want = asked.unwrap_or_else(|| media.default_seconds(model));
+    let spec = media.learned_seconds(key, model).or_else(|| asked.is_none().then(|| media.configured_seconds(model)).flatten());
+    let fitted = match &spec {
+        Some(seconds) => seconds.fit(want),
+        None => want.max(1.0).ceil() as u32,
+    };
+    let note = asked.filter(|&a| a != f64::from(fitted)).map(|_| duration_note(model, asked, fitted, spec.as_ref()));
+    (fitted, note)
+}
+
+/// 按几秒做的说明。Agent 给了时长：说清楚换成了几秒、按几秒收费、怎么补救；One 填的：只说按几秒做。
+fn duration_note(model: &str, asked: Option<f64>, fitted: u32, spec: Option<&Seconds>) -> String {
+    let can = spec.map(Seconds::describe).unwrap_or_else(|| "只收整秒".into());
+    match asked {
+        Some(a) if f64::from(fitted) > a => {
+            format!("{model} {can}，按 {fitted} 秒生成、按 {fitted} 秒计费；只要 {} 秒的话，剪掉多出来的部分。", seconds_text(a))
+        }
+        Some(a) => format!("{model} {can}，按 {fitted} 秒生成；要 {} 秒就分几段生成再接起来。", seconds_text(a)),
+        None => format!("{model} {can}，按 {fitted} 秒生成。"),
+    }
+}
+
+/// 5 → "5"，5.5 → "5.5"。
+fn seconds_text(seconds: f64) -> String {
+    if seconds.fract() == 0.0 { format!("{}", seconds as i64) } else { format!("{seconds}") }
 }
 
 /// 默认带声音、而模型不出声音：改成无声，记下原因。Agent 指定了要声音的不改（返回 false）。
@@ -655,44 +1094,90 @@ fn go_silent(media: &Media, id: &str) -> bool {
     default_on
 }
 
-/// 上游因为声音拒绝了这个任务，而且已经全额退回（没退的不重做，免得多收）。
-fn refused_audio(view: &Value) -> bool {
-    view["usage"]["refunded"].as_bool() == Some(true)
-        && view["error"]["message"].as_str().is_some_and(|m| m.to_ascii_lowercase().contains("audio"))
-}
-
-/// 记下这一次扣了多少。查不到不影响交付（费用在控制台的「请求明细」里也看得到）。
-async fn record_cost(media: &Media, gw: &Gateway, id: &str) {
-    let Some(request_id) = media.jobs.get(id).map(|g| g.request_id).filter(|r| !r.is_empty()) else { return };
-    if let Some(cost) = gw.cost(&request_id).await {
-        media.jobs.update(id, |g| g.cost = Some(cost));
+/// 记下这一次扣了多少。还在结算的，过一会儿在后台补上（不耽误交付；查不到时结果里不写费用，不说「暂未确认」）。
+async fn record_cost(media: &Arc<Media>, gw: &Gateway, id: &str) -> Charge {
+    let Some(request_id) = media.jobs.get(id).map(|g| g.request_id).filter(|r| !r.is_empty()) else { return Charge::Recorded };
+    let charge = gw.charge(&request_id).await.unwrap_or(Charge::Pending);
+    note_charge(media, id, charge);
+    if matches!(charge, Charge::Pending | Charge::Recorded) {
+        let (media, id) = (media.clone(), id.to_string());
+        tauri::async_runtime::spawn(async move {
+            for wait in [30, 120, 600] {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                let Ok(gw) = media.gateway() else { return };
+                match gw.charge(&request_id).await {
+                    Ok(Charge::Pending | Charge::Recorded) | Err(_) => {}
+                    Ok(settled) => return note_charge(&media, &id, settled),
+                }
+            }
+        });
     }
+    charge
 }
 
-/// 这个请求号有没有扣着费（已退回的不算）。问不到就接着问；半小时还问不到，按扣了处理（宁可请客服核实，也不重复扣）。
-async fn charged(gw: &Gateway, request_id: &str) -> bool {
-    for _ in 0..180 {
+fn note_charge(media: &Media, id: &str, charge: Charge) {
+    let (billing, cost) = match charge {
+        Charge::Charged(amount) => ("charged", Some(amount)),
+        Charge::Covered => ("covered", None),
+        Charge::Zero => ("zero", Some(0.0)),
+        Charge::Unpriced => ("unpriced", Some(0.0)),
+        Charge::Pending | Charge::Recorded => ("pending", None),
+        Charge::Refunded => ("refunded", None),
+        Charge::None => return,
+    };
+    media.jobs.update(id, |g| {
+        g.billing = Some(billing.into());
+        if cost.is_some() {
+            g.cost = cost;
+        }
+    });
+}
+
+/// 结果不确定的请求号最后落到哪种扣费状态。扣费记录查不到要持续 2 分钟才算网关没收到（网关先扣费再转发，几秒内就有记录）；
+/// 网络一直不通时，半小时后按「可能扣了」处理（宁可请客服核实，也不重复扣）。
+async fn settled(gw: &Gateway, request_id: &str) -> Charge {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(30 * 60) {
         tokio::time::sleep(Duration::from_secs(10)).await;
-        if let Ok(status) = gw.usage(request_id).await {
-            return status.is_some_and(|s| s != "refunded");
+        match gw.charge(request_id).await {
+            Ok(Charge::None) if started.elapsed() >= gateway::UNSEEN => return Charge::None,
+            Ok(Charge::None) | Err(_) => {}
+            Ok(Charge::Pending) => {}
+            Ok(other) => return other,
         }
     }
-    true
+    Charge::Recorded
 }
 
 enum Ended {
     Succeeded,
     Failed(Value),
+    /// Key 失效或换了：先停下，连回原来的 Key 后接着查。
+    Paused,
 }
 
-/// 等视频任务结束。网关找不到任务时当作失败（给出要联系客服的说法）。
+/// 视频任务最多等这么久（网关的任务会过期，正常远用不了这么久）。
+const VIDEO_LIMIT: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// 等视频任务结束。间隔从 5 秒逐步拉长到 30 秒；Key 失效（401/403）就停下；网关找不到任务、等太久都当作失败（请客服核实）。
 async fn outcome(gw: &Gateway, job: &str) -> Ended {
+    let started = Instant::now();
+    let mut wait = Duration::from_secs(5);
     loop {
-        tokio::time::sleep(Duration::from_secs(8)).await;
-        let Ok(response) = gw.get(&format!("/v1/videos/{job}"), 30).await else { continue };
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            let lost = format!("网关找不到视频任务 {job}，请用户联系 PonteX 客服");
+        tokio::time::sleep(wait).await;
+        wait = (wait * 3 / 2).min(Duration::from_secs(30));
+        if started.elapsed() > VIDEO_LIMIT {
+            let lost = format!("视频任务 {job} 等了很久还没有结果，请用户凭任务号联系 PonteX 客服核实，不要重新生成");
             return Ended::Failed(serde_json::json!({ "error": { "message": lost } }));
+        }
+        let Ok(response) = gw.get(&format!("/v1/videos/{job}"), 30).await else { continue };
+        match response.status().as_u16() {
+            401 | 403 => return Ended::Paused,
+            404 => {
+                let lost = format!("网关找不到视频任务 {job}，请用户凭任务号联系 PonteX 客服");
+                return Ended::Failed(serde_json::json!({ "error": { "message": lost } }));
+            }
+            _ => {}
         }
         let Ok(view) = response.json::<Value>().await else { continue };
         match view["status"].as_str().unwrap_or_default() {
@@ -705,19 +1190,26 @@ async fn outcome(gw: &Gateway, job: &str) -> Ended {
 
 fn failure(view: &Value) -> String {
     let why = view["error"]["message"].as_str().unwrap_or("视频没有生成成功");
-    let free = if view["usage"]["refunded"].as_bool() == Some(true) { "，这次不收费" } else { "" };
-    format!("{why}{free}。可以调整描述后重试。")
+    let money = match view["usage"]["refunded"].as_bool() {
+        Some(true) => "费用已自动退回。",
+        _ => "",
+    };
+    format!("{why}。{money}可以调整描述后重试。")
 }
 
 /// One 重开后接着等之前交上去的视频。
-async fn poll(media: &Media, gw: &Gateway, id: &str, job: &str) -> Result<(), String> {
+async fn poll(media: &Arc<Media>, gw: &Gateway, id: &str, job: &str) -> Result<(), String> {
     match outcome(gw, job).await {
         Ended::Succeeded => save_video(media, gw, id, job).await,
+        Ended::Paused => {
+            pause(media, id);
+            Ok(())
+        }
         Ended::Failed(view) => Err(failure(&view)),
     }
 }
 
-async fn save_video(media: &Media, gw: &Gateway, id: &str, job: &str) -> Result<(), String> {
+async fn save_video(media: &Arc<Media>, gw: &Gateway, id: &str, job: &str) -> Result<(), String> {
     record_cost(media, gw, id).await;
     let generation = media.jobs.get(id).ok_or("记录不见了")?;
     let mut response = gw.get(&format!("/v1/videos/{job}/content"), 30 * 60).await?;
@@ -823,13 +1315,100 @@ fn slug(prompt: &str) -> String {
 mod tests {
     use super::*;
 
+    fn video(params: Value) -> Generation {
+        Generation::new(Kind::Video, "/v1/videos", "m".into(), "p".into(), params, Path::new("/tmp"))
+    }
+
+    #[test]
+    fn a_resumed_generation_drops_the_paused_note() {
+        let mut g = video(Value::Null);
+        g.add_note("按 8 秒生成。");
+        g.paused = true;
+        g.add_note(PAUSED);
+        g.resume();
+        assert!(!g.paused);
+        assert_eq!(g.note.as_deref(), Some("按 8 秒生成。"));
+        // 只有暂停那一句：接着做之后就没有「注意」了。
+        let mut only = video(Value::Null);
+        only.paused = true;
+        only.add_note(PAUSED);
+        only.resume();
+        assert_eq!(only.note, None);
+    }
+
+    #[test]
+    fn zero_or_negative_durations_count_as_not_given() {
+        for d in [0.0, -3.0] {
+            assert_eq!(video(serde_json::json!({ "duration": d })).asked_seconds(), None, "{d}");
+        }
+        assert_eq!(video(serde_json::json!({ "duration": 6 })).asked_seconds(), Some(6.0));
+        assert_eq!(video(serde_json::json!({})).asked_seconds(), None);
+    }
+
     #[test]
     fn an_empty_result_says_what_was_really_charged() {
-        assert_eq!(empty_charge(None), "这次没有扣费，可以直接重试。");
-        assert_eq!(empty_charge(Some(0.0)), "这次没有扣费，可以直接重试。");
-        let charged = empty_charge(Some(0.0571));
-        assert!(charged.starts_with("这次扣了 ◆0.0571"), "{charged}");
-        assert!(!charged.contains("不收费"));
+        assert_eq!(empty_charge(Charge::None, "r"), "没有扣费。");
+        assert_eq!(empty_charge(Charge::Refunded, "r"), "费用已自动退回。");
+        let charged = empty_charge(Charge::Charged(0.0571), "one-media-x");
+        assert!(charged.starts_with("这次扣了 ◆0.0571") && charged.contains("one-media-x"), "{charged}");
+        // 查不到、还在结算：不能说成没扣。
+        assert!(!empty_charge(Charge::Pending, "r").contains("没有扣费"));
+        assert!(!empty_charge(Charge::Recorded, "r").contains("没有扣费"));
+    }
+
+    #[test]
+    fn reference_images_are_written_the_way_each_endpoint_reads_them() {
+        let mut body = serde_json::json!({ "model": "m", "images": [{ "image_url": "data:image/png;base64,AA" }, { "image_url": "https://x/y.png" }] });
+        place_refs(&mut body, GENERATIONS);
+        assert!(body.get("images").is_none());
+        assert_eq!(body["input_references"][1], serde_json::json!({ "type": "image_url", "image_url": { "url": "https://x/y.png" } }));
+        place_refs(&mut body, EDITS);
+        assert!(body.get("input_references").is_none());
+        assert_eq!(body["images"][0], serde_json::json!({ "image_url": "data:image/png;base64,AA" }));
+        // 没有参考图的不加字段。
+        let mut plain = serde_json::json!({ "model": "m" });
+        place_refs(&mut plain, GENERATIONS);
+        assert_eq!(plain, serde_json::json!({ "model": "m" }));
+    }
+
+    #[test]
+    fn switching_endpoints_refuses_masks_and_oversized_bodies() {
+        let mut masked = serde_json::json!({ "images": [{ "image_url": "https://x" }], "mask": "https://m" });
+        assert!(to_generations(&mut masked).unwrap_err().contains("mask"));
+        let big = format!("data:image/png;base64,{}", "A".repeat(GENERATIONS_LIMIT));
+        let mut oversized = serde_json::json!({ "images": [{ "image_url": big }] });
+        assert!(to_generations(&mut oversized).unwrap_err().contains("16 MB"));
+        let mut fine = serde_json::json!({ "images": [{ "image_url": "https://x" }] });
+        assert!(to_generations(&mut fine).is_ok());
+        assert!(fine.get("input_references").is_some());
+    }
+
+    #[test]
+    fn a_different_image_shape_is_pointed_out() {
+        assert!(size_note("1024x1024", "1199x1312").unwrap().contains("1199x1312"));
+        assert_eq!(size_note("1024x1024", "1024x1024"), None);
+        assert_eq!(size_note("1024x1024", "2048x2048"), None);
+        assert_eq!(size_note("1536x1024", "1530x1020"), None);
+        assert_eq!(size_note("auto", "1199x1312"), None);
+    }
+
+    #[test]
+    fn a_duration_the_agent_gave_is_only_changed_when_the_gateway_said_so() {
+        assert_eq!(seconds_text(5.0), "5");
+        let veo = Seconds { options: vec![8], ..Seconds::default() };
+        let note = duration_note("google/veo-3.1-lite", Some(5.0), 8, Some(&veo));
+        assert!(note.contains("按 8 秒生成、按 8 秒计费") && note.contains("剪掉"), "{note}");
+        let omni = Seconds { min: Some(3), max: Some(15), ..Seconds::default() };
+        assert!(duration_note("omni", Some(20.0), 15, Some(&omni)).contains("分几段"));
+    }
+
+    #[test]
+    fn notes_add_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = Generation::new(Kind::Video, "", "m".into(), "p".into(), Value::Null, dir.path());
+        g.add_note("一。");
+        g.add_note("二。");
+        assert_eq!(g.note.as_deref(), Some("一。二。"));
     }
 
     #[test]

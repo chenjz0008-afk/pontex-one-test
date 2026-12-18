@@ -9,6 +9,7 @@ mod baseline;
 mod catalog;
 mod collections;
 mod diagnose;
+mod frame;
 pub mod consts;
 pub mod core;
 mod detect;

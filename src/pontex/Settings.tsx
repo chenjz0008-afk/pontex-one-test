@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type Folders, type KeyReport, type Outcome, type Prefs, type Snapshot } from "./api";
 import { list, outcomeText, reason, type T } from "./i18n";
+import { CONSOLE_FIXES } from "./Connect";
 import { isWindows } from "./Launch";
 import { UpdateDialog } from "./Update";
 import { Button, Dialog, Notice, useToast } from "./ui";
@@ -174,7 +175,7 @@ function Item({ label, hint, path, htmlFor, children }: { label: string; hint?: 
 function KeyRow({ snapshot, t }: { snapshot: Snapshot; t: T }) {
   const [editing, setEditing] = useState(false);
   const [key, setKey] = useState("");
-  const [check, setCheck] = useState<{ state: "checking" | "ok" | "bad"; why?: string } | null>(null);
+  const [check, setCheck] = useState<{ state: "checking" | "ok" | "bad"; why?: string; console?: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
   const toast = useToast();
   const seq = useRef(0);
@@ -190,7 +191,7 @@ function KeyRow({ snapshot, t }: { snapshot: Snapshot; t: T }) {
         .checkKey(value)
         .then((report: KeyReport) => {
           if (mine !== seq.current) return;
-          setCheck(report.usable ? { state: "ok" } : { state: "bad", why: reason(t, report.reason ?? "INVALID_API_KEY") });
+          setCheck(report.usable ? { state: "ok" } : { state: "bad", why: reason(t, report.reason ?? "INVALID_API_KEY"), console: CONSOLE_FIXES.includes(report.reason ?? "INVALID_API_KEY") });
         })
         .catch((cause) => mine === seq.current && setCheck({ state: "bad", why: reason(t, String(cause)) }));
     }, 450);
@@ -234,7 +235,10 @@ function KeyRow({ snapshot, t }: { snapshot: Snapshot; t: T }) {
     ) : check?.state === "ok" ? (
       <><span className="kok">{t.keyValid}</span>{"　"}{t.keyWillApply(list(t, using))}</>
     ) : check?.state === "bad" ? (
-      <span className="kbad">{check.why}</span>
+      <>
+        <span className="kbad">{check.why}</span>
+        {check.console && <>{"　"}<button type="button" className="linkish" onClick={() => void api.open("console")}>{t.consoleAction} ↗</button></>}
+      </>
     ) : (
       <>{t.keyPaste}{"　"}<button type="button" className="linkish" onClick={() => void api.open("key")}>{t.keyGet} ↗</button></>
     );

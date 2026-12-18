@@ -13,6 +13,8 @@ pub mod bridge;
 mod gateway;
 mod handlers;
 mod jobs;
+pub(super) mod policy;
+pub mod remote;
 mod server;
 pub(super) mod setup;
 mod tools;
@@ -32,7 +34,11 @@ pub use setup::MCP_ID;
 /// 1.3.0 视频默认带声音、模型不出声音时自动改成无声并说明；没给位置时成品存进 Agent 所在的项目。旧的调用方式照常。
 /// 1.4.0 加回语音转文字（可一次交多段，`timestamps` 要逐字时间）、配音（自带音色表）、音乐（`duration` 做指定长度的整首），在真实网关上测过；
 /// `pontex_list_models` 多了 abilities、voices 和 timed_transcription；做完的结果带 cost（这次实际扣的 ◆）；这把 Key 没开通某一类时给出 NOT_ENABLED。老的调用方式照常。
-pub const CONTRACT: &str = "1.4.0";
+/// 1.5.0 不传 model 时用 PonteX 推荐的型号（不再取目录第一个；图片默认 gpt-image-2、画质 medium），推荐的这会儿用不了时自动改用备选并说明；
+/// 点名的型号必须在可选里；参考图按型号协商接口并按 Key 记住；常见的别名（images、seconds、generate_audio……）和写进 options 的参数自动理顺，
+/// 实在认不出的才拒绝；时长、分辨率、比例、尺寸、画质这个型号做不了时，换成最接近的能做的再交并在「注意」里说明（时长宁长不短，按 Key 记住规格）；
+/// `pontex_list_models` 多了 types（推荐、更多、默认、可做时长和来源），原来每类一个数组的写法保留；结果的费用只按扣费状态说。
+pub const CONTRACT: &str = "1.5.0";
 
 /// 第一次用的本机端口；被占了就让系统给一个，记下来下次接着用。
 const DEFAULT_PORT: u16 = 47321;
@@ -55,6 +61,17 @@ pub struct Media {
     core: Arc<Core>,
     jobs: jobs::Jobs,
     endpoint: Endpoint,
+    /// 这次运行里已经问过目录的「Key|型号」：目录没写规格（R11 上线前）时不每次都白问一遍。
+    looked_up: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// 后台配置（中台 R1）：推荐、默认参数、能力开关。
+    remote: remote::Remote,
+}
+
+/// 从网关学到的时长用多久（7 天）：型号放开了更多时长，最多一周就跟上。
+const LEARNED_FOR: u64 = 7 * 24 * 60 * 60;
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 impl Media {
@@ -77,9 +94,10 @@ impl Media {
         if state.port != Some(port) {
             let _ = core.edit_media(|m| m.port = Some(port));
         }
-        let media = Arc::new(Self { core, jobs: jobs::Jobs::load(), endpoint: Endpoint { port, token } });
+        let media = Arc::new(Self { core, jobs: jobs::Jobs::load(), endpoint: Endpoint { port, token }, looked_up: Default::default(), remote: Default::default() });
         jobs::resume(&media);
         tauri::async_runtime::spawn(server::serve(media.clone(), listener));
+        tauri::async_runtime::spawn(keep_config_fresh(media.clone()));
         log::info!("[PONTEX] 媒体 MCP 在 127.0.0.1:{port}");
         Some(media)
     }
@@ -108,6 +126,124 @@ impl Media {
     fn gateway(&self) -> Result<gateway::Gateway, String> {
         let key = self.core.stored_key().ok_or(gateway::NOT_CONNECTED)?;
         gateway::Gateway::new(key)
+    }
+
+    /// 现在用的模型配置：后台给的（`/v1/one/config`，按这把 Key），没有、或连不上时用随包的。
+    fn policy(&self) -> policy::Config {
+        self.remote.policy(self.fingerprint().as_deref())
+    }
+
+    /// 后台打开了某个能力开关（中台声明它已经支持某项新能力）。没写、写错、没连 Key 一律当关。
+    pub(super) fn feature(&self, name: &str) -> bool {
+        self.remote.feature(self.fingerprint().as_deref(), name)
+    }
+
+    /// 测试用：马上取一次后台配置。
+    #[cfg(test)]
+    pub async fn refresh_config(&self) -> Option<std::time::Duration> {
+        let key = self.core.stored_key()?;
+        Some(self.remote.refresh(&key).await)
+    }
+
+    fn fingerprint(&self) -> Option<String> {
+        self.core.stored_key().map(|key| key.fingerprint())
+    }
+
+    /// 这一类在这把 Key 上的有效列表，以及用户在 One 里固定的型号。
+    /// 这把 Key 上这个视频型号能做的时长，网关最近（7 天内）告诉过的。同一个型号走不同 Key 的渠道，能做的时长可能不同。
+    fn learned_seconds(&self, key: &str, model: &str) -> Option<policy::Seconds> {
+        let state = self.core.media_state();
+        let learned = state.seconds.get(&format!("{key}|{model}"))?;
+        (unix_now().saturating_sub(learned.at) < LEARNED_FOR).then(|| learned.seconds.clone()).filter(policy::Seconds::known)
+    }
+
+    /// 配置里写的这个视频型号能做的时长（各渠道通常的样子，只用来定 One 替 Agent 填的时长）。
+    fn configured_seconds(&self, model: &str) -> Option<policy::Seconds> {
+        policy::defaults_of(&self.policy().of(policy::Type::Video).defaults, model).and_then(|d| d.seconds.clone()).filter(policy::Seconds::known)
+    }
+
+    /// 型号目录直接写了能做的时长（中台 R11 的 `video_spec.seconds`）：这把 Key 还没学到时问一次、记下来，第一次就交对。
+    /// 目录里没有（R11 上线前）就什么都不做，照旧「先被拒一次再纠正」——那一次在扣费前就拒了，不花钱。
+    async fn look_up_seconds(&self, key: &str, model: &str) {
+        if self.learned_seconds(key, model).is_some() {
+            return;
+        }
+        let asked = self.looked_up.lock().map(|mut seen| seen.insert(format!("{key}|{model}"))).unwrap_or(false);
+        if !asked {
+            return;
+        }
+        let Ok(gw) = self.gateway() else { return };
+        let Some(detail) = gw.model(model).await else { return };
+        if let Some(seconds) = policy::Seconds::from_spec(&detail["video_spec"]["seconds"]) {
+            self.learn_seconds(key, model, seconds);
+        }
+    }
+
+    /// 记下网关告诉的、这把 Key 上这个型号能做的时长。
+    fn learn_seconds(&self, key: &str, model: &str, seconds: policy::Seconds) {
+        let learned = super::store::LearnedSeconds { seconds, at: unix_now() };
+        if let Err(error) = self.core.edit_media(|m| {
+            m.seconds.insert(format!("{key}|{model}"), learned);
+        }) {
+            log::warn!("[PONTEX] 记不下 {model} 能做的时长: {error}");
+        }
+    }
+
+    /// 没给时长时用的秒数：配置里这个型号的默认时长，没写就 5 秒（再按它能做的时长调整，见 `jobs::fit_duration`）。
+    fn default_seconds(&self, model: &str) -> f64 {
+        policy::defaults_of(&self.policy().of(policy::Type::Video).defaults, model).and_then(|d| d.duration).unwrap_or(5.0)
+    }
+
+    /// 没给画质时这个出图型号用的档位（配置里写的）。
+    fn default_quality(&self, model: &str) -> Option<String> {
+        policy::defaults_of(&self.policy().of(policy::Type::Image).defaults, model).and_then(|d| d.quality.clone())
+    }
+
+    /// 界面里「默认型号」下拉框要的：和 `pontex_list_models` 的 `types` 是同一次计算的同一份结果，不另算，
+    /// 所以下拉框里写的「跟随推荐 · X」一定就是 Agent 不传型号时实际用的那个。另附用户固定过的型号（可能已经不能用了）。
+    pub async fn choices(self: &Arc<Self>) -> Result<serde_json::Value, String> {
+        let (_, data) = handlers::models(self).await?;
+        let pinned = self.core.media_state().pinned;
+        Ok(serde_json::json!({ "types": data["types"], "abilities": data["abilities"], "pinned": pinned }))
+    }
+
+    /// 用户在下拉框里固定型号（`None` = 跟随推荐）。只认这几类；型号能不能用在生成时按这把 Key 再判断。
+    pub fn pin(&self, ty: &str, model: Option<String>) -> Result<(), String> {
+        if !policy::Type::ALL.iter().any(|t| t.key() == ty) {
+            return Err(format!("没有「{ty}」这一类"));
+        }
+        let model = model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+        self.core.edit_media(|m| match model {
+            Some(model) => {
+                m.pinned.insert(ty.to_string(), model);
+            }
+            None => {
+                m.pinned.remove(ty);
+            }
+        })
+    }
+
+    fn effective(&self, ty: policy::Type, catalog: &[gateway::Model]) -> (policy::Effective, Option<String>) {
+        let effective = policy::Effective::new(&self.policy().of(ty), catalog, ty);
+        let pinned = self.core.media_state().pinned.get(ty.key()).cloned();
+        (effective, pinned)
+    }
+}
+
+/// 后台配置保鲜：启动时、换了 Key、之后每 6 小时取一次；失败按 1、5、30 分钟再试。每分钟看一眼要不要取，没到点不联网。
+async fn keep_config_fresh(media: Arc<Media>) {
+    let mut last: Option<String> = None;
+    let mut next = std::time::Instant::now();
+    loop {
+        if let Some(key) = media.core.stored_key() {
+            let fingerprint = key.fingerprint();
+            if last.as_deref() != Some(fingerprint.as_str()) || std::time::Instant::now() >= next {
+                let wait = media.remote.refresh(&key).await;
+                last = Some(fingerprint);
+                next = std::time::Instant::now() + wait;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     }
 }
 

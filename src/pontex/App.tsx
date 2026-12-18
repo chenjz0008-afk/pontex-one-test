@@ -12,10 +12,12 @@ import { SkillDialog } from "./Skill";
 import { CollectionDialog } from "./Collection";
 import { Fatal } from "./Fatal";
 import { Brand, Button, ToastProvider, useToast } from "./ui";
+import { CaptionButtons, isWindows } from "./Frame";
 
 type Page = "home" | "toolbox" | "settings" | "connect";
 
 const isMac = navigator.userAgent.includes("Mac");
+const shell = isMac ? "app mac" : isWindows ? "app win" : "app";
 
 export function App() {
   const [view, setView] = useState<View | null>(null);
@@ -101,7 +103,7 @@ export function App() {
 
   return (
     <ToastProvider t={t}>
-    <div className={isMac ? "app mac" : "app"}>
+    <div className={shell}>
       <header data-tauri-drag-region>
         <Brand t={t} />
         {tabs && (
@@ -118,6 +120,7 @@ export function App() {
           )}
           {page === "connect" && <Button kind="quiet" onClick={() => go("home")}>{t.back}</Button>}
         </div>
+        {isWindows && <CaptionButtons t={t} />}
       </header>
       <main>
         <Body

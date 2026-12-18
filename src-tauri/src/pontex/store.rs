@@ -40,6 +40,24 @@ pub struct MediaState {
     pub port: Option<u16>,
     /// 已经替用户打开过的 Agent。每个只自动打开一次，之后开关都听用户的。
     pub enabled_once: BTreeSet<AgentId>,
+    /// 其中是 One 自动打开、用户之后没动过开关的。单独「还原到接入前」时只撤这些；用户自己开的不撤。
+    /// 0.14 及以前没有这一项：升级上来时为空，已经开着的都当作用户的，不会被撤。
+    pub auto: BTreeSet<AgentId>,
+    /// 带参考图时这个型号该走哪个接口（「Key 指纹|型号」→ 接口路径）：协商过一次就记住，下次直接走对的。
+    pub endpoints: BTreeMap<String, String>,
+    /// 用户在 PonteX One 里固定的型号（类型 → 型号）。不在可选里时不用，也不自动换。
+    pub pinned: BTreeMap<String, String>,
+    /// 网关拒绝时告诉过的视频型号能做的时长（「Key 指纹|型号」→ 时长和记下的时间）：下次第一次就交对。
+    pub seconds: BTreeMap<String, LearnedSeconds>,
+}
+
+/// 从网关学到的一个型号能做的时长。过一阵（见 `media`）就不再用，免得型号放开了时长还按老的改。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LearnedSeconds {
+    pub seconds: super::media::policy::Seconds,
+    /// 记下时的 Unix 秒。
+    pub at: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -20,6 +20,15 @@ describe("合集确认窗的默认勾选", () => {
     expect(defaultAgents(members)).toEqual(["claude-code", "codex"]);
   });
 
+  it("没测过、但已经装着旧版的 Agent 也勾上（一起更新，免得版本不一致）；本地改过的不替用户覆盖", () => {
+    const update = (agent: AgentId) => target(agent, "update", { verified: false, state: { kind: "update", from: "1.0" } });
+    const members = [
+      member("a", [update("codex"), target("gemini-cli", "new", { verified: false }), target("grok-build", "modified", { verified: false, state: { kind: "modified", from: "1.0" } })]),
+      member("b", [target("codex", "new", { verified: false }), target("gemini-cli", "new", { verified: false }), target("grok-build", "new", { verified: false })]),
+    ];
+    expect(defaultAgents(members)).toEqual(["codex"]);
+  });
+
   it("整套在某个 Agent 上都是最新的：不勾它", () => {
     const members = [member("a", [target("codex", "up-to-date")]), member("b", [target("codex", "linked")])];
     expect(defaultAgents(members)).toEqual([]);

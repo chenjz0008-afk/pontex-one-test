@@ -2,7 +2,7 @@
 // 每一行右边是每个装着的 Agent 的图标：亮着 = 已启用，点一下就启用或停用（先变，后台再写）。
 // MCP 页分两块：「PonteX 内置」只能开关；「你的 MCP」是从 Agent 里读进来的和自己加的。
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type AgentId, type McpHealth, type McpWhy, type Removal, type Snapshot, type Toolbox as Data, type ToolGroup, type ToolMcp, type ToolSkill } from "./api";
+import { api, type AgentId, type McpHealth, type McpWhy, type MediaChoices, type MediaModel, type Removal, type Snapshot, type Toolbox as Data, type ToolGroup, type ToolMcp, type ToolSkill } from "./api";
 import { list, reason, type T } from "./i18n";
 import { pasteHint, StartLine } from "./Collection";
 import { OpenButton, opensIn } from "./Launch";
@@ -143,6 +143,28 @@ export function Toolbox({
     window.addEventListener("focus", look);
     return () => window.removeEventListener("focus", look);
   }, [t, toast]);
+  // 「默认型号」下拉框：展开 PonteX 媒体生成时读一次（和 Agent 调 pontex_list_models 看到的同一份）。
+  const [choices, setChoices] = useState<MediaChoices | null | "failed">(null);
+  const loadChoices = useCallback(
+    () =>
+      api
+        .mediaChoices()
+        .then((found) => setChoices(found ?? "failed"))
+        .catch(() => setChoices("failed")),
+    [],
+  );
+  useEffect(() => {
+    if (open === BUILTIN_MCP) void loadChoices();
+  }, [open, loadChoices]);
+  const pinModel = async (kind: string, model: string | null, name: string) => {
+    try {
+      await api.mediaPin(kind, model);
+      await loadChoices();
+      toast({ text: model ? t.mediaPinned(t.abilityNames[kind], name) : t.mediaFollowing(t.abilityNames[kind]), sub: t.mediaPinnedSub });
+    } catch (cause) {
+      toast({ bad: true, text: reason(t, String(cause)) });
+    }
+  };
   const missing = ABILITIES.filter((k) => abilities && !abilities.can[k]);
   const missingNames = list(t, missing.map((k) => t.abilityNames[k]));
   useEffect(() => {
@@ -388,10 +410,16 @@ export function Toolbox({
               </div>
             )}
             <dl>
-              <dt>{isLocal(mcp.server) ? t.mcpRunsLocal : t.mcpConnects}</dt>
-              <dd className="path">{target(mcp.server)}</dd>
+              {/* 内置的不写在哪运行：上面分组已经写了「PonteX 内置」，程序路径对用户也没有意义。用户自己加的照旧显示，方便核对跑的是什么 */}
+              {!builtin && (
+                <>
+                  <dt>{isLocal(mcp.server) ? t.mcpRunsLocal : t.mcpConnects}</dt>
+                  <dd className="path">{target(mcp.server)}</dd>
+                </>
+              )}
               <dt>{t.enabledIn}</dt>
               <dd>{list(t, mcp.on.map(label)) || "—"}</dd>
+              {builtin && <MediaDefaults t={t} choices={choices} onPin={pinModel} />}
             </dl>
             {builtin ? (
               <>
@@ -895,7 +923,7 @@ export function Toolbox({
           {skills ? (
             <Button kind="plain" onClick={() => void api.open("skills")}>{t.browseSkills} ↗</Button>
           ) : (
-            <Button kind="primary" disabled={!data} onClick={() => setEditing("new")}>{t.addMcp}</Button>
+            <Button kind="plain" disabled={!data} onClick={() => setEditing("new")}>{t.addMcp}</Button>
           )}
         </span>
       </div>
@@ -935,6 +963,7 @@ export function Toolbox({
                           const n = enabledIn(agent);
                           return (
                             <span key={agent} className={`cnt${n >= CROWD_AT ? " warn" : ""}`} data-tip={t.enabledCount(label(agent), n)} aria-label={t.enabledCount(label(agent), n)}>
+                              <AgentGlyph id={agent} />
                               {n}
                             </span>
                           );
@@ -977,7 +1006,16 @@ export function Toolbox({
         <>
           <div className="section-head">
             <b>{t.mcpBuiltin}</b>
-            <span>{t.enabledIn}</span>
+            <span className="col-counts">
+              <span className="col-label">{t.enabledIn}</span>
+              <span className="toggles">
+                {data.mcp_agents.map((agent) => (
+                  <span key={agent} className="cnt" data-tip={label(agent)} aria-label={label(agent)}>
+                    <AgentGlyph id={agent} />
+                  </span>
+                ))}
+              </span>
+            </span>
           </div>
           <ul className="list">{builtins.map(mcpRow)}</ul>
           <div className="section-head">
@@ -1427,5 +1465,84 @@ function CopyButton({ text, label, done }: { text: string; label: string; done: 
     <Button kind="plain" onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => undefined)}>
       {copied ? done : label}
     </Button>
+  );
+}
+
+/** 下拉框里各类的顺序。 */
+const KINDS = ["image", "video", "speech", "transcription", "music"];
+const STALE = "__stale";
+
+/**
+ * PonteX 媒体生成的「默认型号」：Agent 没点名型号时用哪个。和 Agent 调 pontex_list_models 看到的同一份数据，
+ * 所以「跟随推荐 · X」一定就是实际会用的那个。固定了的型号这把 Key 用不了时，说清楚现在按推荐用、请重新选。
+ */
+function MediaDefaults({ t, choices, onPin }: { t: T; choices: MediaChoices | null | "failed"; onPin: (kind: string, model: string | null, name: string) => Promise<void> }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  // 放在详情的同一个 dl 里（和「启用于」一列对齐），所以这里只出 dt / dd。
+  if (choices === null) return <><dt /><dd className="muted busy-line"><span className="spinner" aria-hidden />{t.mediaDefaultsLoading}</dd></>;
+  if (choices === "failed") return <><dt /><dd className="muted">{t.mediaDefaultsFailed}</dd></>;
+  const about = (m: MediaModel | undefined) => {
+    if (!m) return "";
+    const extra = [m.durations, m.price].filter(Boolean).join(" · ");
+    if (m.note) return [m.note, extra].filter(Boolean).join(" · ");
+    const head = [m.label, m.when && t.suits(m.when)].filter(Boolean).join(" · ");
+    return [head, extra].filter(Boolean).join(" · ");
+  };
+  return (
+    <>
+      {KINDS.map((kind) => {
+        const type = choices.types[kind];
+        const all = type ? [...type.recommended, ...type.more] : [];
+        const usable = choices.abilities[kind] !== false && all.length > 0;
+        const pinned = choices.pinned[kind];
+        const stale = Boolean(pinned) && !all.some((m) => m.id === pinned);
+        const value = stale ? STALE : pinned ?? "";
+        const first = type?.recommended[0];
+        const shown = value && value !== STALE ? all.find((m) => m.id === value) : first;
+        const id = `media-default-${kind}`;
+        return (
+          <Fragment key={kind}>
+            <dt><label htmlFor={id}>{t.mediaDefaultLabel[kind]}</label></dt>
+            <dd>
+              {usable ? (
+                <select
+                  id={id}
+                  className="media-pick"
+                  value={value}
+                  disabled={busy === kind}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    if (next === STALE) return;
+                    const name = all.find((m) => m.id === next)?.name ?? next;
+                    setBusy(kind);
+                    void onPin(kind, next || null, name).finally(() => setBusy(null));
+                  }}
+                >
+                  {stale && <option value={STALE} disabled>{t.mediaStaleOption}</option>}
+                  <option value="">{first ? t.mediaFollow(first.name) : t.mediaNoRecommend}</option>
+                  {type!.recommended.length > 0 && (
+                    <optgroup label={t.mediaRecommended}>
+                      {type!.recommended.map((m) => (
+                        <option key={m.id} value={m.id}>{m.name}{m.note ? ` · ${t.mediaStandInShort}` : m.label ? ` · ${m.label}` : ""}</option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {type!.more.length > 0 && (
+                    <optgroup label={t.mediaMore(type!.more.length)}>
+                      {type!.more.map((m) => (
+                        <option key={m.id} value={m.id}>{m.name}{m.durations ? `（${m.durations}）` : ""}{m.price ? ` · ${m.price}` : ""}</option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              ) : (
+                <select id={id} className="media-pick" disabled><option>{t.mediaNotEnabled}</option></select>
+              )}
+              {usable && <small className={stale ? "media-about warn" : "media-about"}>{stale ? t.mediaPinStale(pinned!) : about(shown)}</small>}
+            </dd>
+          </Fragment>
+        );
+      })}
+    </>
   );
 }

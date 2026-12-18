@@ -20,6 +20,12 @@ impl Secret {
     pub fn hint(&self) -> String {
         super::live::key_hint(&self.0)
     }
+    /// 认出「是不是同一把 Key」用的指纹：不可逆，可以存盘、做缓存的键，不会泄露 Key。
+    pub fn fingerprint(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(self.0.trim().as_bytes());
+        digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
+    }
 }
 
 impl std::fmt::Debug for Secret {

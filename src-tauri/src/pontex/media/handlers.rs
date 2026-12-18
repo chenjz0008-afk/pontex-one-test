@@ -9,27 +9,16 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use super::gateway::{Body, Form};
-use super::jobs::{self, Generation, Kind, Status};
+use super::gateway::{Body, Form, Model};
+use super::jobs::{self, Alternative, Generation, Kind, Status};
+use super::policy::{Effective, Source, Type};
 use super::super::{places, upstream};
 use super::Media;
 
 type Outcome = Result<(String, Value), String>;
 
-/// 每一类工具能用的模型类型（网关 `/v1/models` 的 `modality`），第一个模型就是默认的。
-const IMAGE: &[&str] = &["image"];
-const VIDEO: &[&str] = &["video"];
-const SPEECH: &[&str] = &["audio_speech"];
-const TRANSCRIPTION: &[&str] = &["audio_transcription"];
-/// 音乐两条路：`music`（如 Lyria）走对话接口的流式回复，`audio` 走音频生成接口。
-const MUSIC: &[&str] = &["music", "audio"];
-
-/// 没指定模型时先挑这些（在真实网关上测过）；这把 Key 都没有时用这一类的第一个。
-const PREFERRED_SPEECH: &[&str] = &["qwen/qwen-audio-3.0-tts-flash", "qwen/qwen-audio-3.0-tts-plus", "minimax/speech-2.8-turbo", "minimax/speech-2.8-hd"];
-const PREFERRED_TRANSCRIPTION: &[&str] = &["qwen/qwen3-asr-1.7b", "qwen/qwen3-asr-0.6b", "openai/whisper-large-v3-turbo", "openai/whisper-large-v3"];
-const PREFERRED_MUSIC: &[&str] = &["google/lyria-3-clip-preview", "google/lyria-3-pro-preview"];
-/// 要逐字时间（字幕、按文字剪）时先挑这些：whisper 的 verbose_json 带逐字时间；qwen3-asr 只有一整段（排在后面兜底）。
-const TIMED_TRANSCRIPTION: &[&str] = &["openai/whisper-large-v3-turbo", "openai/whisper-large-v3", "qwen/qwen3-asr-1.7b", "qwen/qwen3-asr-0.6b"];
+/// 要逐字时间（字幕、按文字剪）时先挑这些：whisper 的 verbose_json 带逐字时间。
+const TIMED_TRANSCRIPTION: &[&str] = &["openai/whisper-large-v3-turbo", "openai/whisper-large-v3"];
 /// 真的给逐字时间的（在真实网关上测过）。
 const WORD_TIMED: &[&str] = &["openai/whisper-large-v3-turbo", "openai/whisper-large-v3"];
 /// 长于这个秒数的配乐改用能做整首的型号（Lyria 3 Clip 固定约 30 秒，Pro 最长约 3 分钟，长度写在描述里引导）。
@@ -52,6 +41,108 @@ pub const QWEN_VOICES: &[(&str, &str)] = &[
 
 /// 这把 Key 没开通某一类时的说法（开头固定，`tools` 凭它给出 NOT_ENABLED）。
 pub const NOT_ENABLED_HEAD: &str = "这把 PonteX Key 还没开通";
+/// 这一类没有 PonteX 推荐的型号、要 Agent 挑一个时的说法（开头固定，`tools` 凭它给出 NEEDS_MODEL）。
+pub const NEEDS_MODEL_HEAD: &str = "这把 Key 没有 PonteX 推荐的";
+
+/// 每一类的叫法（没开通时说「还没开通{它}」）。
+fn doing(ty: Type) -> &'static str {
+    match ty {
+        Type::Image => "出图",
+        Type::Video => "出视频",
+        Type::Speech => "配音",
+        Type::Transcription => "语音转写",
+        Type::Music => "音乐生成",
+    }
+}
+
+/// 选定的型号。
+struct Chosen {
+    model: Model,
+    source: Source,
+    effective: Effective,
+    /// 这把 Key 的指纹。
+    key: String,
+    /// 要转告用户的话：用户在 One 里固定的型号这把 Key 用不了，这次改用了别的。
+    note: Option<String>,
+}
+
+impl Chosen {
+    /// 跟随推荐时，这会儿用不了可以改用的备选；点名的、用户固定的不换。
+    fn fallbacks(&self) -> Vec<Alternative> {
+        if self.source != Source::Recommended {
+            return Vec::new();
+        }
+        self.effective.fallbacks_after(&self.model.id).into_iter().map(|model| Alternative { model, duration: None }).collect()
+    }
+
+    fn auto(&self) -> bool {
+        self.source == Source::Recommended
+    }
+}
+
+/// 选模型：点名的必须在这一类可选的里面（别名换成目录里的名字）；没点名按 用户固定的 → 这次任务要的 → PonteX 推荐 的顺序。
+/// 目录每次现查，刚开通就能用。一个推荐都没有时不替 Agent 猜，列出能用的让它按任务挑一个马上再调（不打断用户）。
+async fn choose(media: &Media, written: Option<String>, ty: Type, task: &[&str]) -> Result<Chosen, String> {
+    let gw = media.gateway()?;
+    let catalog = gw.models().await?;
+    let (effective, pinned) = media.effective(ty, &catalog);
+    if effective.is_empty() {
+        return Err(not_enabled(doing(ty)));
+    }
+    let key = gw.key_id();
+    let names = || effective.choosable().iter().map(|m| m.id.clone()).collect::<Vec<_>>().join("、");
+    match written.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()) {
+        Some(written) => match effective.find(&written) {
+            Some(model) => Ok(Chosen { model: model.clone(), source: Source::Chosen, effective, key, note: None }),
+            None => {
+                let other = catalog.iter().find(|m| m.answers_to(&written));
+                Err(match other {
+                    Some(m) if !ty.modalities().contains(&m.modality.as_str()) => {
+                        format!("{} 不是{}模型，不能用来{}。可以用：{}。", m.id, ty.label(), doing(ty), names())
+                    }
+                    Some(m) => format!("{} 没有在 PonteX One 里开放。可以用：{}。", m.id, names()),
+                    None => format!("这把 Key 没有「{written}」这个模型（名字写错了，或没开通）。可以用：{}。", names()),
+                })
+            }
+        },
+        None => match effective.default(pinned.as_deref(), task) {
+            Some((model, source)) => {
+                // 没用固定的型号时说出来，免得用户以为还在用固定的那个：
+                // 这把 Key 已经用不了它（换了 Key、型号下架），或者它做不了这次的要求（比如逐字时间、整首配乐）。
+                let note = pinned.filter(|_| source != Source::Pinned).map(|p| {
+                    if effective.find(&p).is_some() {
+                        format!("您在 PonteX One 里固定的 {p} 做不了这次的要求，这次用了 {}。", model.id)
+                    } else {
+                        format!("您在 PonteX One 里固定的 {p} 这把 Key 用不了，这次用了 {}；可以在 PonteX One 的 AI 工具箱里重新选。", model.id)
+                    }
+                });
+                Ok(Chosen { model, source, effective, key, note })
+            }
+            None => Err(format!(
+                "{NEEDS_MODEL_HEAD}{}模型。能用的有：{}。按任务挑一个最合适的传 model，直接再调用，不用问用户。这次没有生成，没有扣费。",
+                ty.label(),
+                names()
+            )),
+        },
+    }
+}
+
+/// `options` 里不能放 One 自己管的参数：重复写会被网关拒，或者绕过型号、路由的选择。
+fn reserved(options: &Map<String, Value>, managed: &[&str]) -> Result<(), String> {
+    const ALWAYS: &[&str] = &["model", "models", "provider", "route", "stream", "transforms"];
+    let found: Vec<&str> = options.keys().map(String::as_str).filter(|k| ALWAYS.contains(k) || managed.contains(k)).collect();
+    if found.is_empty() {
+        return Ok(());
+    }
+    Err(format!("options 里不能放 {}：这些用工具自己的参数传（model 用顶层的 model）。这次没有生成，没有扣费。", found.join("、")))
+}
+
+fn required(text: &str, field: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err(format!("{field} 是空的。这次没有生成，没有扣费。"));
+    }
+    Ok(())
+}
 
 fn not_enabled(what: &str) -> String {
     format!("{NOT_ENABLED_HEAD}{what}。告诉用户：请企业的所有者或管理员在 PonteX 控制台「开发 → API 密钥」里编辑这把 Key，\
@@ -94,27 +185,53 @@ struct ImageArgs {
     options: Map<String, Value>,
 }
 
+/// 出图参数里 One 自己管的。
+const IMAGE_MANAGED: &[&str] = &["prompt", "n", "size", "quality", "images", "image", "input_references", "reference_images"];
+
 pub async fn image(media: &Arc<Media>, args: Value, workdir: Option<&Path>) -> Outcome {
     let params = args.clone();
-    let a: ImageArgs = parse(args)?;
+    let mut a: ImageArgs = parse(args)?;
+    required(&a.prompt, "prompt")?;
+    // 张数超出范围不卡住：0 张按 1 张，超过 10 张按 10 张出，并说明。
+    let clamped = a.n.filter(|n| *n > 10).map(|n| format!("一次最多出 10 张，要了 {n} 张，这次出 10 张；要更多就再调用一次。"));
+    a.n = a.n.map(|n| n.clamp(1, 10));
+    reserved(&a.options, IMAGE_MANAGED)?;
     let dir = output_dir(media, a.output_dir.as_deref(), workdir)?;
-    let (model, _) = pick(media, a.model, IMAGE, &[], "出图").await?;
+    // 参考图先全部读好，有一张不对就整单不发。
+    let refs = a.reference_images.iter().map(|v| image_input(media, v)).collect::<Result<Vec<_>, String>>()?;
+    if refs.iter().map(String::len).sum::<usize>() > jobs::EDITS_LIMIT {
+        return Err("参考图加起来超过 32 MB，这次没有生成，没有扣费。把每张压缩到 1 MB 左右再试。".into());
+    }
+    let chosen = choose(media, a.model, Type::Image, &[]).await?;
+    let model = chosen.model.id.clone();
     let mut body = a.options;
     body.insert("model".into(), json!(model));
     body.insert("prompt".into(), json!(a.prompt));
     body.insert("n".into(), json!(a.n.unwrap_or(1)));
     put(&mut body, "size", a.size);
-    put(&mut body, "quality", a.quality);
-    // 带参考图走改图接口：网关在那里统一收 `images`。
-    let endpoint = if a.reference_images.is_empty() {
-        "/v1/images/generations"
-    } else {
-        let images = a.reference_images.iter().map(|v| Ok(json!({ "image_url": image_input(media, v)? }))).collect::<Result<Vec<_>, String>>()?;
-        body.insert("images".into(), Value::Array(images));
-        "/v1/images/edits"
-    };
-    let generation = Generation::new(Kind::Image, endpoint, model, a.prompt, params, &dir);
-    launch(media, generation, Body::Json(Value::Object(body)), finished, WAIT).await
+    // 没给画质时用这个型号配置里的默认档（gpt-image-2 是 medium：不写时网关按 high 预扣，出图也慢得多）。
+    let mut defaulted = Vec::new();
+    let quality = a.quality.or_else(|| media.default_quality(&model).inspect(|_| defaulted.push("quality".to_string())));
+    put(&mut body, "quality", quality);
+    // 带参考图：协商过的型号照记下的接口走，没协商过的先走改图接口（被拒时 jobs 会改走出图接口，不花钱）。
+    let endpoint = jobs::image_endpoint(media, &chosen.key, &model, !refs.is_empty());
+    let mut body = Value::Object(body);
+    if !refs.is_empty() {
+        body["images"] = Value::Array(refs.iter().map(|url| json!({ "image_url": url })).collect());
+        jobs::place_refs(&mut body, endpoint);
+    }
+    let mut generation = Generation::new(Kind::Image, endpoint, model, a.prompt, params, &dir);
+    generation.key = chosen.key.clone();
+    generation.auto = chosen.auto();
+    generation.fallbacks = chosen.fallbacks();
+    if let Some(note) = &chosen.note {
+        generation.add_note(note);
+    }
+    generation.defaulted = defaulted;
+    if let Some(note) = clamped {
+        generation.add_note(&note);
+    }
+    launch(media, generation, Body::Json(body), finished, WAIT).await
 }
 
 #[derive(Deserialize)]
@@ -133,23 +250,40 @@ struct VideoArgs {
     options: Map<String, Value>,
 }
 
+/// 视频参数里 One 自己管的（声音由 `jobs::video_audio` 从 options 里认出来再统一写）。
+const VIDEO_MANAGED: &[&str] = &["prompt", "duration", "resolution", "aspect_ratio", "frame_images", "first_frame"];
+
 pub async fn video(media: &Arc<Media>, args: Value, workdir: Option<&Path>) -> Outcome {
     let params = args.clone();
-    let a: VideoArgs = parse(args)?;
+    let mut a: VideoArgs = parse(args)?;
+    required(&a.prompt, "prompt")?;
+    // 时长写成 0、负数：当作没给，按这个型号的默认时长做。
+    a.duration = a.duration.filter(|d| d.is_finite() && *d > 0.0);
+    reserved(&a.options, VIDEO_MANAGED)?;
     let dir = output_dir(media, a.output_dir.as_deref(), workdir)?;
-    let (model, _) = pick(media, a.model, VIDEO, &[], "出视频").await?;
+    let frame = a.first_frame.as_deref().map(|f| image_input(media, f)).transpose()?;
+    let chosen = choose(media, a.model, Type::Video, &[]).await?;
+    let model = chosen.model.id.clone();
+    let mut defaulted = Vec::new();
     let mut body = a.options;
     body.insert("model".into(), json!(model));
     body.insert("prompt".into(), json!(a.prompt));
-    // 网关要求时长和分辨率都写明（按它们计价），不替我们套默认值。
-    body.insert("duration".into(), json!(a.duration.unwrap_or(5.0)));
+    // 网关要求时长和分辨率都写明（按它们计价）。时长不因为差几秒就卡住：做不了的换成能做的（宁长不短），改了就说明（见 fit_duration）。
+    if a.duration.is_none() {
+        defaulted.push("duration".to_string());
+    }
+    media.look_up_seconds(&chosen.key, &model).await;
+    let (duration, fitted) = jobs::fit_duration(media, &chosen.key, &model, a.duration);
+    body.insert("duration".into(), json!(duration));
+    if a.resolution.is_none() {
+        defaulted.push("resolution".to_string());
+    }
     body.insert("resolution".into(), json!(a.resolution.unwrap_or_else(|| "720p".into())));
     put(&mut body, "aspect_ratio", a.aspect_ratio);
     // 声音一律写明：网关不写就按无声做（也按无声收费），那样能出声的模型也只出无声片。
     let audio = jobs::video_audio(a.audio, &mut body);
     body.insert("generate_audio".into(), json!(audio.on));
-    if let Some(frame) = a.first_frame {
-        let url = image_input(media, &frame)?;
+    if let Some(url) = frame {
         body.insert(
             "frame_images".into(),
             json!([{ "type": "image_url", "image_url": { "url": url }, "frame_type": "first_frame" }]),
@@ -157,6 +291,17 @@ pub async fn video(media: &Arc<Media>, args: Value, workdir: Option<&Path>) -> O
     }
     let mut generation = Generation::new(Kind::Video, "/v1/videos", model, a.prompt, params, &dir);
     generation.audio = Some(audio);
+    generation.key = chosen.key.clone();
+    generation.auto = chosen.auto();
+    generation.fallbacks = chosen.fallbacks();
+    if let Some(note) = &chosen.note {
+        generation.add_note(note);
+    }
+    generation.defaulted = defaulted;
+    generation.seconds = Some(duration);
+    if let Some(note) = fitted {
+        generation.note_duration(&note);
+    }
     // 等到网关接下任务（几秒）就回，不等成片。
     let accepted: fn(&Generation) -> bool = |g| g.job.is_some() || g.status != Status::Running;
     launch(media, generation, Body::Json(Value::Object(body)), accepted, Duration::from_secs(30)).await
@@ -195,8 +340,10 @@ pub async fn speech(media: &Arc<Media>, args: Value, workdir: Option<&Path>) -> 
     if a.text.trim().is_empty() {
         return Err("text 是空的：传要读出来的文字。".into());
     }
+    reserved(&a.options, &["input", "voice", "speed", "response_format"])?;
     let dir = output_dir(media, a.output_dir.as_deref(), workdir)?;
-    let (model, _) = pick(media, a.model, SPEECH, PREFERRED_SPEECH, "配音").await?;
+    let chosen = choose(media, a.model, Type::Speech, &[]).await?;
+    let model = chosen.model.id.clone();
     let mut body = a.options;
     body.insert("model".into(), json!(model));
     body.insert("input".into(), json!(a.text));
@@ -209,7 +356,11 @@ pub async fn speech(media: &Arc<Media>, args: Value, workdir: Option<&Path>) -> 
     put(&mut body, "speed", a.speed);
     // 格式写明，否则有的型号出没有文件头的原始采样；型号不认 mp3 时 `jobs` 会去掉它再交一次。
     body.insert("response_format".into(), json!(a.format.unwrap_or_else(|| "mp3".into())));
-    let generation = Generation::new(Kind::Speech, "/v1/audio/speech", model, a.text, params, &dir);
+    let mut generation = Generation::new(Kind::Speech, "/v1/audio/speech", model, a.text, params, &dir);
+    if let Some(note) = &chosen.note {
+        generation.add_note(note);
+    }
+    generation.key = chosen.key;
     launch(media, generation, Body::Json(Value::Object(body)), finished, WAIT).await
 }
 
@@ -228,10 +379,13 @@ struct MusicArgs {
 pub async fn music(media: &Arc<Media>, args: Value, workdir: Option<&Path>) -> Outcome {
     let params = args.clone();
     let a: MusicArgs = parse(args)?;
+    required(&a.prompt, "prompt")?;
+    reserved(&a.options, &["prompt", "messages", "lyrics", "instrumental", "duration", "response_format"])?;
     let dir = output_dir(media, a.output_dir.as_deref(), workdir)?;
-    let long = a.duration.is_some_and(|d| d > CLIP_SECONDS) && a.model.is_none();
-    let preferred: Vec<&str> = if long { LONG_MUSIC.iter().chain(PREFERRED_MUSIC).copied().collect() } else { PREFERRED_MUSIC.to_vec() };
-    let (model, modality) = pick(media, a.model, MUSIC, &preferred, "音乐生成").await?;
+    let long = a.duration.is_some_and(|d| d > CLIP_SECONDS);
+    let chosen = choose(media, a.model, Type::Music, if long { LONG_MUSIC } else { &[] }).await?;
+    // 型号一定在目录里（choose 保证）：按目录记的类型走对的接口。
+    let (model, modality) = (chosen.model.id.clone(), chosen.model.modality.clone());
     let mut body = a.options;
     body.insert("model".into(), json!(model));
     let mut note = None;
@@ -269,6 +423,10 @@ pub async fn music(media: &Arc<Media>, args: Value, workdir: Option<&Path>) -> O
     };
     let mut generation = Generation::new(Kind::Music, endpoint, model, a.prompt, params, &dir);
     generation.note = note;
+    if let Some(note) = &chosen.note {
+        generation.add_note(note);
+    }
+    generation.key = chosen.key;
     launch(media, generation, Body::Json(Value::Object(body)), finished, Duration::from_secs(90)).await
 }
 
@@ -317,8 +475,8 @@ pub async fn transcribe(media: &Arc<Media>, args: Value, workdir: Option<&Path>)
         found.push(path);
     }
     let timed = a.timestamps == Some(true) && a.model.is_none();
-    let preferred = if timed { TIMED_TRANSCRIPTION } else { PREFERRED_TRANSCRIPTION };
-    let (model, _) = pick(media, a.model, TRANSCRIPTION, preferred, "语音转写").await?;
+    let chosen = choose(media, a.model, Type::Transcription, if timed { TIMED_TRANSCRIPTION } else { &[] }).await?;
+    let model = chosen.model.id.clone();
     let untimed = (timed && !WORD_TIMED.contains(&model.as_str())).then(|| "这把 Key 没有带逐字时间的转写模型：这次只有文字，没有每个字的时间。".to_string());
     let mut ids = Vec::new();
     for path in found {
@@ -338,6 +496,10 @@ pub async fn transcribe(media: &Arc<Media>, args: Value, workdir: Option<&Path>)
         let params = json!({ "file": path.display().to_string(), "language": a.language, "prompt": a.prompt, "timestamps": a.timestamps });
         let mut generation = Generation::new(Kind::Transcript, "/v1/audio/transcriptions", model.clone(), stem, params, &dir);
         generation.note = untimed.clone();
+        if let Some(note) = &chosen.note {
+            generation.add_note(note);
+        }
+        generation.key = chosen.key.clone();
         ids.push(jobs::start(media, generation, form.finish()));
     }
     if ids.len() == 1 && a.files.is_empty() {
@@ -382,6 +544,10 @@ pub async fn get(media: &Arc<Media>, args: Value) -> Outcome {
         let text = recent.iter().map(line).collect::<Vec<_>>().join("\n");
         return Ok((format!("最近的生成（新的在前）：\n{text}"), json!({ "generations": recent })));
     }
+    // 暂停了的视频（Key 失效或换过）：Key 连回来了就接着查。
+    for id in &a.ids {
+        jobs::revive(media, id);
+    }
     let wait = Duration::from_secs(a.wait_seconds.unwrap_or(0).min(45));
     media.jobs.wait(&a.ids, finished, wait).await;
     let mut found = Vec::new();
@@ -398,60 +564,57 @@ pub async fn get(media: &Arc<Media>, args: Value) -> Outcome {
     Ok((lines.join("\n"), json!({ "generations": found })))
 }
 
-/// 这一类能用的模型，默认的排第一。
-fn ordered(list: &[(String, String)], kinds: &[&str], preferred: &[&str]) -> Vec<String> {
-    let mut ids: Vec<String> = list.iter().filter(|(_, m)| kinds.contains(&m.as_str())).map(|(id, _)| id.clone()).collect();
-    if let Some(first) = preferred.iter().find_map(|p| ids.iter().position(|id| id == p)) {
-        let id = ids.remove(first);
-        ids.insert(0, id);
-    }
-    ids
-}
-
 /// 这把 Key 的转写型号里有没有给逐字时间的。
-fn groups_timed(list: &[(String, String)]) -> bool {
-    list.iter().any(|(id, m)| TRANSCRIPTION.contains(&m.as_str()) && WORD_TIMED.contains(&id.as_str()))
+fn groups_timed(list: &[Model]) -> bool {
+    list.iter().any(|m| Type::Transcription.modalities().contains(&m.modality.as_str()) && WORD_TIMED.contains(&m.id.as_str()))
 }
 
 /// 这把 Key 能做哪几类（给 One 的界面和技能用）：键和 `pontex_list_models` 返回的一致。
-pub fn abilities(list: &[(String, String)]) -> Map<String, Value> {
-    [("image", IMAGE), ("video", VIDEO), ("transcription", TRANSCRIPTION), ("speech", SPEECH), ("music", MUSIC)]
+pub fn abilities(list: &[Model]) -> Map<String, Value> {
+    Type::ALL
         .into_iter()
-        .map(|(key, kinds)| (key.to_string(), json!(list.iter().any(|(_, m)| kinds.contains(&m.as_str())))))
+        .map(|ty| (ty.key().to_string(), json!(list.iter().any(|m| ty.modalities().contains(&m.modality.as_str())))))
         .collect()
 }
 
 pub async fn models(media: &Arc<Media>) -> Outcome {
     let list = media.gateway()?.models().await?;
-    let groups = [
-        ("图片", "image", ordered(&list, IMAGE, &[])),
-        ("视频", "video", ordered(&list, VIDEO, &[])),
-        ("语音转写", "transcription", ordered(&list, TRANSCRIPTION, PREFERRED_TRANSCRIPTION)),
-        ("配音", "speech", ordered(&list, SPEECH, PREFERRED_SPEECH)),
-        ("音乐", "music", ordered(&list, MUSIC, PREFERRED_MUSIC)),
-    ];
-    let mut text: Vec<String> = groups
-        .iter()
-        .map(|(label, _, ids)| format!("{label}：{}", if ids.is_empty() { "这把 Key 还没开通".into() } else { ids.join("、") }))
-        .collect();
-    text.push("（每类第一个是默认模型）".into());
+    let mut text = Vec::new();
+    let mut data = Map::new();
+    let mut types = Map::new();
+    let mut speech_default = None;
+    for ty in Type::ALL {
+        let (effective, pinned) = media.effective(ty, &list);
+        let default = effective.default(pinned.as_deref(), &[]);
+        text.push(effective.describe(ty, default.as_ref().map(|(m, s)| (m, *s))));
+        types.insert(ty.key().into(), effective.to_json(default.as_ref().map(|(m, s)| (m, *s))));
+        // 旧的写法（技能附带的脚本在读）：每类一个数组，默认的在第一个。
+        let mut ids: Vec<String> = effective.choosable().iter().map(|m| m.id.clone()).collect();
+        if let Some((model, _)) = &default {
+            ids.retain(|id| id != &model.id);
+            ids.insert(0, model.id.clone());
+        }
+        data.insert(ty.key().into(), json!(ids));
+        if ty == Type::Speech {
+            speech_default = default.map(|(m, _)| m.id);
+        }
+    }
+    text.push("选型号：没有特别要求时不传 model，用 ★ 那个（PonteX 推荐）；任务明显更适合另一个推荐（看「适合」）、或用户点名时才传，并告诉用户为什么。".into());
     // 默认配音模型的音色：给用户挑声音时，从这里选两三个并排试听，不要把整张表念给用户。
-    let speech = groups[3].2.first().cloned().unwrap_or_default();
-    let voices: Vec<Value> = if speech.contains("qwen-audio-3.0-tts-") {
+    let voices: Vec<Value> = if speech_default.as_deref().is_some_and(|m| m.contains("qwen-audio-3.0-tts-")) {
         QWEN_VOICES.iter().map(|(name, about)| json!({ "voice": name, "about": about })).collect()
     } else {
         Vec::new()
     };
     if !voices.is_empty() {
         let names = QWEN_VOICES.iter().map(|(name, about)| format!("{name}（{about}）"));
-        text.push(format!("配音的音色（voice 传短名，第一个是默认）：{}", names.collect::<Vec<_>>().join("；")));
+        text.push(format!("配音的音色（voice 传短名，不传用第一个）：{}", names.collect::<Vec<_>>().join("；")));
     }
-    let mut data: Map<String, Value> = groups.into_iter().map(|(_, key, ids)| (key.to_string(), json!(ids))).collect();
+    data.insert("types".into(), Value::Object(types));
     data.insert("voices".into(), Value::Array(voices));
     data.insert("abilities".into(), Value::Object(abilities(&list)));
     // 能不能拿到每个字的时间（字幕、按文字剪要）：有 whisper 这类型号才行。
-    let timed = groups_timed(&list);
-    data.insert("timed_transcription".into(), json!(timed));
+    data.insert("timed_transcription".into(), json!(groups_timed(&list)));
     Ok((text.join("\n"), Value::Object(data)))
 }
 
@@ -470,7 +633,11 @@ fn line(g: &Generation) -> String {
     let what = g.kind.label();
     match g.status {
         Status::Done => {
-            let mut out = format!("{} {what}已完成，保存在：\n{}", g.id, g.files.join("\n"));
+            let made = match g.seconds {
+                Some(seconds) => format!("{}，{seconds} 秒", g.model),
+                None => g.model.clone(),
+            };
+            let mut out = format!("{} {what}已完成（{made}），保存在：\n{}", g.id, g.files.join("\n"));
             if let Some(text) = &g.text {
                 // 转写的文字、歌曲的歌词直接给 Agent；太长的只给开头，全文在文件里。
                 let shown: String = text.chars().take(4000).collect();
@@ -480,16 +647,22 @@ fn line(g: &Generation) -> String {
             if let Some(note) = &g.note {
                 out.push_str(&format!("\n注意：{note}"));
             }
-            if let Some(cost) = g.cost {
-                out.push_str(&format!("\n这次扣了 ◆{}（和控制台的数一样）。", money(cost)));
+            match (g.billing.as_deref(), g.cost) {
+                (Some("covered"), _) => out.push_str("\n这次用的是套餐额度，没有另外扣费。"),
+                (Some("zero" | "unpriced"), _) => out.push_str("\n这次不收费。"),
+                (_, Some(cost)) if cost > 0.0 => out.push_str(&format!("\n这次扣了 ◆{}（和控制台的数一样）。", money(cost))),
+                // 还在结算：先不写，后台查到了会补进记录。
+                _ => {}
             }
             out
         }
         Status::Failed => format!("{} {what}没有成功：{}", g.id, g.error.as_deref().unwrap_or_default()),
+        Status::Running if g.paused => format!("{} {what}暂停了：{}", g.id, g.note.as_deref().unwrap_or_default()),
         Status::Running if g.kind == Kind::Video => {
             let sound = if g.audio.is_some_and(|a| a.on) { "带声音" } else { "无声" };
-            let note = g.note.as_deref().map(|n| format!("（{n}）")).unwrap_or_default();
-            format!("{} 视频正在生成（{}，{sound}），通常 1 到 5 分钟，完成后自动保存到 {}。{note}", g.id, g.model, g.output_dir)
+            let seconds = g.seconds.map(|s| format!("{s} 秒，")).unwrap_or_default();
+            let note = g.note.as_deref().map(|n| format!("\n注意：{n}")).unwrap_or_default();
+            format!("{} 视频正在生成（{}，{seconds}{sound}），通常 1 到 5 分钟，完成后自动保存到 {}。{note}", g.id, g.model, g.output_dir)
         }
         Status::Running => format!("{} {what}还在进行（{}），完成后自动保存到 {}。", g.id, g.model, g.output_dir),
     }
@@ -513,23 +686,6 @@ fn put<T: serde::Serialize>(body: &mut Map<String, Value>, key: &str, value: Opt
     }
 }
 
-/// 选模型：给了就用给的（按目录认出它的类型）；没给按 `preferred` 的顺序挑，都没有用这一类的第一个。
-/// 这一类一个都没有：这把 Key 没开通（`what` 是给用户的叫法）。目录每次现查，刚开通就能用。返回（模型名，类型）。
-async fn pick(media: &Media, chosen: Option<String>, kinds: &[&str], preferred: &[&str], what: &str) -> Result<(String, String), String> {
-    let list = media.gateway()?.models().await?;
-    let usable: Vec<&(String, String)> = list.iter().filter(|(_, m)| kinds.contains(&m.as_str())).collect();
-    match chosen.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()) {
-        // 目录里查不到（可能写的是别名）：照传，由网关认；类型按这一类的第一种算。
-        Some(model) => Ok(usable.iter().find(|(id, _)| *id == model).map(|m| (*m).clone()).unwrap_or_else(|| (model, kinds[0].to_string()))),
-        None => preferred
-            .iter()
-            .find_map(|p| usable.iter().find(|(id, _)| id == p))
-            .or_else(|| usable.first())
-            .map(|m| (*m).clone())
-            .ok_or_else(|| not_enabled(what)),
-    }
-}
-
 /// Agent 传了就用它传的；没传按 [`places::output_dir`]：存进 Agent 所在的项目，不在项目里就按日期放。
 fn output_dir(media: &Media, chosen: Option<&str>, workdir: Option<&Path>) -> Result<PathBuf, String> {
     match chosen.map(str::trim).filter(|s| !s.is_empty()) {
@@ -545,8 +701,11 @@ fn output_dir(media: &Media, chosen: Option<&str>, workdir: Option<&Path>) -> Re
 /// 参考图 / 首帧：链接原样交给网关；本地图片和之前的生成结果读出来内联。
 fn image_input(media: &Media, value: &str) -> Result<String, String> {
     let value = value.trim();
-    if value.starts_with("https://") || value.starts_with("http://") || value.starts_with("data:image/") {
+    if value.starts_with("https://") || value.starts_with("data:image/") {
         return Ok(value.to_string());
+    }
+    if value.starts_with("http://") {
+        return Err(format!("「{value}」是 http 链接，网关只收 https 链接：换成 https 链接，或先下载到本地再传路径。这次没有生成，没有扣费。"));
     }
     let path = local_file(media, value)?;
     let mime = match extension(&path).as_str() {
@@ -600,8 +759,8 @@ fn extension(path: &Path) -> String {
 mod tests {
     use super::*;
 
-    fn catalog(items: &[(&str, &str)]) -> Vec<(String, String)> {
-        items.iter().map(|(id, m)| (id.to_string(), m.to_string())).collect()
+    fn catalog(items: &[(&str, &str)]) -> Vec<Model> {
+        items.iter().map(|(id, m)| Model { id: id.to_string(), modality: m.to_string(), name: id.to_string(), aliases: vec![], price: None }).collect()
     }
 
     #[test]
@@ -633,10 +792,15 @@ mod tests {
     }
 
     #[test]
-    fn tested_models_come_first() {
-        let list = catalog(&[("a/asr", "audio_transcription"), ("qwen/qwen3-asr-1.7b", "audio_transcription")]);
-        assert_eq!(ordered(&list, TRANSCRIPTION, PREFERRED_TRANSCRIPTION), ["qwen/qwen3-asr-1.7b", "a/asr"]);
-        assert_eq!(ordered(&list, SPEECH, PREFERRED_SPEECH), Vec::<String>::new());
+    fn options_cannot_override_what_the_tool_manages() {
+        let options = |v: Value| v.as_object().unwrap().clone();
+        assert!(reserved(&options(json!({ "seed": 1, "background": "transparent" })), IMAGE_MANAGED).is_ok());
+        for key in ["model", "provider", "route", "stream", "images", "input_references", "n"] {
+            let err = reserved(&options(json!({ key: 1 })), IMAGE_MANAGED).unwrap_err();
+            assert!(err.contains(key) && err.contains("没有扣费"), "{err}");
+        }
+        assert!(reserved(&options(json!({ "duration": 8 })), VIDEO_MANAGED).is_err());
+        assert!(required("  ", "prompt").is_err());
     }
 
     #[test]

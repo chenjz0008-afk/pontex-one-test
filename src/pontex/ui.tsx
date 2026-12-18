@@ -40,7 +40,9 @@ function inline(svg: string, className: string, fills: Record<string, string>) {
   for (const [from, to] of Object.entries(fills)) out = out.split(`fill="${from}"`).join(`fill="${to}"`);
   return out;
 }
-const MARK = inline(markSvg, "mark", { "#5D2AA6": "var(--mk1)", "#3C1867": "var(--mk2)", "#391765": "var(--mk3)" });
+/** 品牌图形：上半（屋顶）一种紫、下半（两条腿和横着的两道檐）一种紫，跟着主题变。
+ * 檐和腿是叠在一起的两块：颜色必须完全相同，否则叠的地方会露出一个色块。 */
+export const MARK = inline(markSvg, "mark", { "#5D2AA6": "var(--mk1)", "#3C1867": "var(--mk2)", "#391765": "var(--mk2)" });
 const WORDMARK = inline(wordmarkSvg, "wm", { black: "currentColor" });
 const ONE = inline(oneSvg, "one", { "#7459D9": "var(--one)" });
 /** 内置 MCP 的图标位：白色图形放在紫色方块上（和标题栏的「紫色图形 + 白底」反过来，一眼分得开）。 */
@@ -178,6 +180,10 @@ export function Button(props: {
   onClick?: () => void;
   children: ReactNode;
 }) {
+  // 忙碌时宽度不变：按钮里仍放着原来的字（看不见、只占位），转圈压在正中；忙碌时的说法（「正在接入…」）给读屏软件。
+  // 不然「接入」变成「正在接入…」，按钮变宽，旁边的按钮被挤动。
+  const idle = useRef<ReactNode>(props.children);
+  if (!props.busy) idle.current = props.children;
   return (
     <button
       type={props.type ?? "button"}
@@ -187,8 +193,15 @@ export function Button(props: {
       autoFocus={props.autoFocus}
       onClick={props.onClick}
     >
-      {props.busy && <span className="spinner" aria-hidden />}
-      {props.children}
+      {props.busy ? (
+        <>
+          <span className="btn-label" aria-hidden>{idle.current}</span>
+          <span className="spinner" aria-hidden />
+          <span className="sr-only">{props.children}</span>
+        </>
+      ) : (
+        props.children
+      )}
     </button>
   );
 }

@@ -8,12 +8,14 @@
 | 文件 | 尺寸 | 用途 |
 | --- | --- | --- |
 | `pontex-mark.svg` | 183×149 | 纯图形，标题栏/图标位；深色下由 `ui.css` 的 `.brand img` 提亮 |
+| `pontex-mark-line.svg` | 183×149 | 线条版（空心轮廓；两只手臂是接着腿上沿的一笔弧线，往尖端收细），只用在输入 Key 那一屏；由 `tools/pontex-line-mark.py` 从 `pontex-mark.svg` 生成，改了原图要重新生成，别手改 |
 | `pontex-wordmark.svg` | 249×57 | 「PonteX」黑色字标，浅色背景用 |
 | `pontex-one.svg` | 130×59 | 「One」紫色字标（#7459D9） |
 | `pontex-tagline.svg` | 221×52 | 「经纬即连」中文标语 |
 | `pontex-lockup.svg` | 670×268 | 图形 + PonteX One + 经纬即连的完整组合，用于关于页、安装器首屏 |
 
 图形主色 `#5D2AA6` / `#3C1867` / `#391765`，字标为黑色；除 `pontex-one.svg` 外都不带底色。
+界面里用的时候，下半的腿（`#3C1867`）和横着的两道檐（`#391765`）一律用同一种颜色：两块是叠着画的，颜色有一点不同就会在叠的地方露出色块（深色下尤其明显）。
 `pontex-lockup.svg` 自带中文标语，英文界面不要用它，改用 `pontex-mark.svg` + 文字。
 
 ## WorkBuddy（腾讯云 CodeBuddy 出品）

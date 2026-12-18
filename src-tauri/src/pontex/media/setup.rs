@@ -19,8 +19,9 @@ fn spec(exe: &Path) -> Value {
 }
 
 /// 连着 Key 时：
-/// - 每个装着的 Agent 替用户打开一次，之后开关都听用户的（在「AI 工具箱」里关掉就不再打开）；
-/// - 后来装的 Agent，检测到就打开；
+/// - 只替**接入了 PonteX** 的 Agent 打开，每个一次，之后开关都听用户的（在「AI 工具箱」里关掉就不再打开）。
+///   接入 = 主模型走 PonteX（WorkBuddy 是添加了 PonteX 模型）、或者接入时勾了它而它还没装好 / 还在等模型开通。
+///   没勾的、以后新装的都不碰：用户在接入页只勾了几个，就只动这几个；
 /// - 开着的 Agent 配置里却没有这一条（比如刚装好、还没有配置目录，引擎当时跳过了），补写；
 /// - One 换了位置（程序路径变了），所有开着的 Agent 一起改。
 ///
@@ -44,23 +45,69 @@ pub fn ensure(core: &Core, exe: &Path) -> Result<(), String> {
         None => Default::default(),
     };
     let mut opened = Vec::new();
+    let mut theirs = Vec::new();
     for id in AgentId::ALL.into_iter().filter(|id| core.install(*id).usable()) {
-        let first = !once.contains(&id);
+        let first = !once.contains(&id) && core.joined(id);
         let repair = on.contains(&id) && !written(id);
+        if first && on.contains(&id) {
+            // 用户自己在工具箱里先开了：记成已开过，但不是我们开的，还原时不撤。
+            theirs.push(id);
+            if !repair {
+                continue;
+            }
+        }
         if !(first || repair) {
             continue;
         }
         match engine.mcp_toggle(MCP_ID, id, true) {
-            Ok(()) if first => opened.push(id),
+            Ok(()) if first && !theirs.contains(&id) => opened.push(id),
             Ok(()) => {}
             Err(error) => log::warn!("[PONTEX] 媒体 MCP 配进 {} 失败: {error}", id.key()),
         }
     }
-    if opened.is_empty() {
+    if opened.is_empty() && theirs.is_empty() {
         return Ok(());
     }
-    log::info!("[PONTEX] 媒体 MCP 已配进 {}", opened.iter().map(|id| id.key()).collect::<Vec<_>>().join("、"));
-    core.edit_media(|m| m.enabled_once.extend(opened))
+    if !opened.is_empty() {
+        log::info!("[PONTEX] 媒体 MCP 已配进 {}", opened.iter().map(|id| id.key()).collect::<Vec<_>>().join("、"));
+    }
+    core.edit_media(|m| {
+        m.enabled_once.extend(opened.iter().chain(&theirs));
+        m.auto.extend(opened);
+    })
+}
+
+/// 单个 Agent「还原到接入前」：撤掉我们替它打开的那份。用户自己在工具箱里开的（不在 `auto` 里）不动。
+/// 同时忘掉「开过」，以后再接入时照常替它打开。
+pub fn forget(core: &Core, id: AgentId) {
+    let media = core.media_state();
+    if media.auto.contains(&id) {
+        if let Err(error) = core.engine().mcp_toggle(MCP_ID, id, false) {
+            log::warn!("[PONTEX] 从 {} 撤掉媒体 MCP 失败: {error}", id.key());
+            return;
+        }
+    } else if media.enabled_once.contains(&id) {
+        // 开着的是用户自己的：保留，只是下次接入不再算“第一次”。
+        return;
+    }
+    let _ = core.edit_media(|m| {
+        m.auto.remove(&id);
+        m.enabled_once.remove(&id);
+    });
+}
+
+/// 用户在工具箱里动了这个 Agent 的开关：从此归用户管，「还原到接入前」不再替用户撤。
+pub fn handed_over(core: &Core, id: AgentId) {
+    if core.media_state().auto.contains(&id) {
+        let _ = core.edit_media(|m| {
+            m.auto.remove(&id);
+            m.enabled_once.insert(id);
+        });
+    } else {
+        let _ = core.edit_media(|m| {
+            m.enabled_once.insert(id);
+        });
+    }
 }
 
 /// 发现文件 `~/.pontex-one/mcp.json`：本机别的程序（技能附带的 pontex.py）凭它找到 One，

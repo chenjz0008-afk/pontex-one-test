@@ -210,7 +210,7 @@ function InstallDialog({ agents, connected, t, onClose }: { agents: Agent[]; con
             {!app && <dt>{t.installWhere}</dt>}
             {app && <dt>{t.cliOption}</dt>}
             <dd className="path">{cli[0].dir}</dd>
-            <dt>PATH</dt>
+            <dt>{t.installPathLabel}</dt>
             <dd>
               {path.kind === "ready" && t.installPathReady}
               {path.kind === "profile" && t.installPathProfile(path.file)}

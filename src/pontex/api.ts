@@ -359,6 +359,36 @@ export interface Toolbox {
   imported: number;
 }
 
+/** 「默认型号」下拉框里的一个型号（和 Agent 调 pontex_list_models 看到的同一份）。 */
+export interface MediaModel {
+  id: string;
+  name: string;
+  /** 推荐的才有：一句说明、适合什么。 */
+  label?: string;
+  when?: string;
+  /** 视频：能做的时长。 */
+  durations?: string;
+  /** 中台上线型号单价后才有，原样显示。 */
+  price?: string;
+  /** 这把 Key 看不到排第一的推荐，它是顶上来的：只看这句说明。 */
+  note?: string;
+  stands_in?: string;
+}
+
+export interface MediaType {
+  default: string | null;
+  source: "pinned" | "recommended" | "task" | "only" | "chosen" | null;
+  recommended: MediaModel[];
+  more: MediaModel[];
+}
+
+export interface MediaChoices {
+  types: Record<string, MediaType>;
+  abilities: Record<string, boolean>;
+  /** 用户固定过的（可能已经不能用了）。 */
+  pinned: Record<string, string>;
+}
+
 export type McpHealth = "ok" | "login" | "failed";
 /** 连不上的原因（后台 `pontex::mcp::Why`）。 */
 export type McpWhy = "node" | "uv" | "docker" | "missing" | "auth" | "network" | "server" | "command";
@@ -523,11 +553,17 @@ export const api = {
   mcpDelete: (id: string) => invoke<void>("px_mcp_delete", { id }),
   /** 内置媒体 MCP 这把 Key 能做哪几类；没连 Key 或这会儿查不到时是 null。 */
   mediaAbilities: () => invoke<{ key: string; can: Record<string, boolean> } | null>("px_media_abilities"),
+  mediaChoices: () => invoke<MediaChoices | null>("px_media_choices"),
+  mediaPin: (kind: string, model: string | null) => invoke<void>("px_media_pin", { kind, model }),
   mcpCheck: (ids: string[]) => invoke<[string, McpHealth, McpWhy | null][]>("px_mcp_check", { ids }),
   /** 这台电脑上有没有 Node.js、uv、Docker。 */
   mcpRuntimes: () => invoke<Record<"node" | "uv" | "docker", boolean>>("px_mcp_runtimes"),
   /** 点「粘贴」时才读剪贴板。 */
   clipboardText: () => invoke<string>("px_clipboard_text"),
+  /** 顶栏里的窗口按钮（Windows）。返回之后是否最大化。 */
+  window: (action: "state" | "minimize" | "maximize" | "close") => invoke<boolean>("px_window", { action }),
+  /** 最大化按钮的位置（CSS 像素）：盖上原生分屏区。宽高为 0 时收起。 */
+  snapZone: (x: number, y: number, width: number, height: number) => invoke<void>("px_snap_zone", { x, y, width, height }),
 };
 
 export const onState = (handler: (view: View) => void) =>
@@ -540,3 +576,10 @@ export const onSkill = (handler: () => void) =>
   listen("px://skill", () => handler());
 export const onLinkUnknown = (handler: () => void) =>
   listen("px://link-unknown", () => handler());
+export const onMaximized = (handler: (maximized: boolean) => void) =>
+  listen<boolean>("px://maximized", (event) => handler(event.payload));
+export const onFocused = (handler: (focused: boolean) => void) =>
+  listen<boolean>("px://focused", (event) => handler(event.payload));
+/** 最大化按钮上的鼠标：原生分屏区接走了鼠标，网页看不到悬停，由它转告。 */
+export const onSnap = (handler: (what: "enter" | "leave" | "down" | "up") => void) =>
+  listen<"enter" | "leave" | "down" | "up">("px://snap", (event) => handler(event.payload));

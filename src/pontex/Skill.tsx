@@ -48,7 +48,8 @@ export function SkillDialog({
         setPicked(
           new Set(
             found.targets
-              .filter((x) => x.installed && x.verified && x.state.kind !== "linked" && x.state.kind !== "up-to-date")
+              // 测过的 Agent；或者已经装着旧版的（用户以前就选了在那里用，这次一起更新，免得版本不一致）。
+              .filter((x) => x.installed && (x.verified || x.state.kind === "update") && x.state.kind !== "linked" && x.state.kind !== "up-to-date")
               .map((x) => x.agent),
           ),
         );

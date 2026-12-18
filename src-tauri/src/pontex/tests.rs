@@ -605,58 +605,130 @@ fn has_media(b: &Box_, file: &str) -> bool {
 
 #[test]
 #[serial_test::serial]
-fn media_mcp_reaches_every_agent_once_and_then_follows_the_user() {
-    use super::media::{setup::ensure, MCP_ID};
+fn media_mcp_follows_what_the_user_connected() {
+    use super::media::{setup, setup::ensure, MCP_ID};
     let exe = Path::new(ONE);
     let b = Box_::new();
     user_with_official_keys(&b);
-    // Grok 装着、但还没有配置目录（刚装好、没打开过）。
-    fs::remove_dir_all(b.path(".grok")).unwrap();
-    let core = b.core(&[AgentId::ClaudeCode, AgentId::Codex, AgentId::GrokBuild]);
+    // Grok 没装；Gemini 装着但接入时没勾；Codex 装着也没勾。
+    let core = b.core(&[AgentId::ClaudeCode, AgentId::Codex, AgentId::GeminiCli]);
 
     // 没连 Key：一个字都不写。
     ensure(&core, exe).unwrap();
     assert!(!has_media(&b, CLAUDE_MCP) && !has_media(&b, CODEX));
 
-    // 连上 Key：装着的都配上；没装的 Gemini 不碰。
-    connect(&core, K1);
+    // 只勾了 Claude Code 和（还没装的）Grok：只给 Claude Code 打开；没勾的 Codex、Gemini 不碰。
+    let picked = [AgentId::ClaudeCode, AgentId::GrokBuild];
+    let choices: Vec<Choice> = AgentId::ALL.iter().map(|&agent| Choice { agent, apply: picked.contains(&agent) }).collect();
+    core.connect(&key::parse(K1).unwrap(), &report(), &choices);
     ensure(&core, exe).unwrap();
-    assert!(has_media(&b, CLAUDE_MCP) && has_media(&b, CODEX));
-    assert!(b.read(CODEX).contains("[mcp_servers.x]"), "用户自己的 MCP 原样保留");
-    assert!(!has_media(&b, GSET));
+    assert!(has_media(&b, CLAUDE_MCP));
+    assert!(!has_media(&b, CODEX), "没勾的 Codex 不该被写");
+    assert!(!has_media(&b, GSET), "没勾的 Gemini 不该被写");
 
-    // 用户在 Codex 里关掉：之后怎么检测都不再打开。
+    // 勾了、当时没装的 Grok：装好、有了配置目录就打开。
+    core.set_install(AgentId::GrokBuild, Install::Installed { version: None });
+    ensure(&core, exe).unwrap();
+    assert!(has_media(&b, GROK));
+
+    // 之后点了「切到 PonteX」的 Codex：这才算接入，打开。
+    ok(core.switch(AgentId::Codex, Target::Pontex));
+    ensure(&core, exe).unwrap();
+    assert!(has_media(&b, CODEX));
+
+    // 没接入的 Gemini：用户自己在工具箱里打开（归用户），检测时不当成我们开的。
+    core.engine().mcp_toggle(MCP_ID, AgentId::GeminiCli, true).unwrap();
+    setup::handed_over(&core, AgentId::GeminiCli);
+    ensure(&core, exe).unwrap();
+    assert!(has_media(&b, GSET));
+    assert!(!core.media_state().auto.contains(&AgentId::GeminiCli));
+
+    // 用户在工具箱里动过 Codex 的开关（关了又开）：归用户，还原到接入前时不撤。
     core.engine().mcp_toggle(MCP_ID, AgentId::Codex, false).unwrap();
-    ensure(&core, exe).unwrap();
-    assert!(!has_media(&b, CODEX));
+    core.engine().mcp_toggle(MCP_ID, AgentId::Codex, true).unwrap();
+    setup::handed_over(&core, AgentId::Codex);
+    ok(core.disconnect(Some(AgentId::Codex)).remove(0));
+    assert!(has_media(&b, CODEX), "用户自己开的不撤");
 
-    // 后装的 Gemini 检测到就配上；Grok 有了配置目录就补写。
-    core.set_install(AgentId::GeminiCli, Install::Installed { version: None });
-    b.put(GROK, "theme = \"dark\"\n");
+    // Claude Code 还原到接入前：One 自动打开的那份一起撤掉；之后检测也不再打开（没接入了）。
+    ok(core.disconnect(Some(AgentId::ClaudeCode)).remove(0));
+    assert!(!has_media(&b, CLAUDE_MCP), "自动开的要撤");
     ensure(&core, exe).unwrap();
-    assert!(has_media(&b, GSET) && has_media(&b, GROK));
-    assert!(!has_media(&b, CODEX));
+    assert!(!has_media(&b, CLAUDE_MCP));
+    // 再接入：照常替它打开。
+    ok(core.switch(AgentId::ClaudeCode, Target::Pontex));
+    ensure(&core, exe).unwrap();
+    assert!(has_media(&b, CLAUDE_MCP));
+
+    // 用户关掉的，之后怎么检测都不再打开。
+    core.engine().mcp_toggle(MCP_ID, AgentId::GrokBuild, false).unwrap();
+    setup::handed_over(&core, AgentId::GrokBuild);
+    ensure(&core, exe).unwrap();
+    assert!(!has_media(&b, GROK));
 
     // One 换了位置：开着的跟着改，关着的仍然关着。配置里没有任何凭据。
     ensure(&core, Path::new("/Users/me/Applications/PonteX One.app/Contents/MacOS/pontex-one")).unwrap();
     assert!(b.read(CLAUDE_MCP).contains("/Users/me/Applications/PonteX One.app"));
-    assert!(!has_media(&b, CODEX));
+    assert!(!has_media(&b, GROK));
     assert!(!b.read(CLAUDE_MCP).contains(K1));
 
-    // 全部断开：从所有 Agent 撤掉；再连上又全部配上。
+    // 全部断开：从所有 Agent 撤掉，记录清空。
     core.disconnect(None);
     for file in [CLAUDE_MCP, CODEX, GSET, GROK] {
         assert!(!has_media(&b, file), "{file}");
     }
-    connect(&core, K2);
+    assert!(core.media_state().auto.is_empty() && core.media_state().enabled_once.is_empty());
+}
+
+#[test]
+#[serial_test::serial]
+fn media_mcp_already_open_before_this_version_is_left_alone() {
+    use super::media::{setup::ensure, MCP_ID};
+    let exe = Path::new(ONE);
+    let b = Box_::new();
+    user_with_official_keys(&b);
+    let core = b.core(&[AgentId::ClaudeCode, AgentId::Codex]);
+    connect(&core, K1);
+    // 0.14 留下的状态：两个都开着、都记成开过，但没有「谁开的」这一项。
+    core.engine().mcp_save(Some(MCP_ID.into()), "PonteX 媒体生成", serde_json::json!({ "type": "stdio", "command": ONE, "args": [super::media::bridge::ARG] }), &[AgentId::ClaudeCode, AgentId::Codex]).unwrap();
+    core.edit_media(|m| {
+        m.enabled_once.insert(AgentId::ClaudeCode);
+        m.enabled_once.insert(AgentId::Codex);
+        m.auto.clear();
+    })
+    .unwrap();
     ensure(&core, exe).unwrap();
-    assert!(has_media(&b, CLAUDE_MCP) && has_media(&b, CODEX) && has_media(&b, GSET));
+    // 升级后单个还原：当作用户的，不撤。
+    ok(core.disconnect(Some(AgentId::Codex)).remove(0));
+    assert!(has_media(&b, CODEX), "升级前就开着的不撤");
+    assert!(has_media(&b, CLAUDE_MCP));
 }
 
 /// 带音轨的 MP4 里认得出的那一段：`hdlr` 盒子，类型 `soun`。
 const FAKE_MP4_WITH_SOUND: &[u8] = b"\0\0\0\x18ftypisom fake video\0\0\0\x21hdlr\0\0\0\0\0\0\0\0soun\0\0\0\0SoundHandler";
 
-/// 假网关：只回媒体 MCP 用到的几个接口，并核对每个请求都带着已连接的 Key 和我们定的请求号。
+/// 假网关记下的扣费（请求号 → `/v1/usage` 的回复）和各接口被调用的次数。照平台的规矩：扣费前就拒的请求不留记录。
+static LEDGER: std::sync::Mutex<Vec<(String, Value)>> = std::sync::Mutex::new(Vec::new());
+static HITS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn ledger(request_id: &str, usage: Value) {
+    LEDGER.lock().unwrap().push((request_id.to_string(), usage));
+}
+
+fn hit(what: String) {
+    HITS.lock().unwrap().push(what);
+}
+
+fn hits(prefix: &str) -> usize {
+    HITS.lock().unwrap().iter().filter(|h| h.starts_with(prefix)).count()
+}
+
+fn charged(request_id: &str) -> Value {
+    json!({ "request_id": request_id, "status": "charged", "outcome": "success", "charged_amount": "0.03000000", "tool_charged_amount": "0.00500000" })
+}
+
+/// 假网关：只回媒体 MCP 用到的几个接口，照平台的契约回（决策 0335、0428、0419），
+/// 并核对每个请求都带着已连接的 Key 和我们定的请求号。
 async fn fake_gateway() -> String {
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::IntoResponse;
@@ -666,14 +738,40 @@ async fn fake_gateway() -> String {
     fn checked(headers: &HeaderMap) {
         assert_eq!(headers["authorization"], format!("Bearer {K1}"));
     }
+    fn request_id(headers: &HeaderMap) -> String {
+        let id = headers["x-pontex-request-id"].to_str().unwrap().to_string();
+        assert!(id.starts_with("one-media-") && id.len() <= 64, "{id}");
+        id
+    }
+    fn rejected(status: StatusCode, reason: &'static str, message: &str) -> axum::response::Response {
+        let error = json!({ "error": { "message": message, "type": "invalid_request_error" } });
+        (status, [("x-pontex-reason", reason)], axum::Json(error)).into_response()
+    }
+    // gpt-image 这类自己定尺寸和画质：回的是实际的（线上实测：要 1024x1024、medium，回 1199x1312、low）。
+    let png = |model: &str| {
+        let mut reply = json!({ "data": [{ "b64_json": base64::engine::general_purpose::STANDARD.encode(b"\x89PNG fake") }] });
+        if model.starts_with("openai/") {
+            reply["size"] = json!("1199x1312");
+            reply["quality"] = json!("low");
+        }
+        axum::Json(reply)
+    };
     let app = axum::Router::new()
         .route(
             "/v1/models",
             get(|h: HeaderMap| async move {
                 checked(&h);
+                // 目录按厂商、名称排：第一个图片型号不是推荐的，One 不能拿它当默认。
                 axum::Json(json!({ "data": [
                     { "id": "text-model", "modality": "text" },
-                    { "id": "image-model", "modality": "image" },
+                    { "id": "a-vendor/first-image", "modality": "image" },
+                    { "id": "google/gemini-3.1-flash-image", "modality": "image", "display_name": "Nano Banana 2.1" },
+                    { "id": "openai/gpt-image-2", "modality": "image" },
+                    { "id": "a-vendor/first-video", "modality": "video" },
+                    { "id": "google/gemini-omni-1.2-flash", "modality": "video", "aliases": ["omni-1.2-flash"] },
+                    { "id": "google/veo-3.1", "modality": "video" },
+                    { "id": "google/veo-3.1-lite", "modality": "video" },
+                    { "id": "google/veo-3.1-fast", "modality": "video" },
                     { "id": "video-model", "modality": "video" },
                     { "id": "mute-model", "modality": "video" },
                     { "id": "quiet-model", "modality": "video" },
@@ -687,18 +785,87 @@ async fn fake_gateway() -> String {
             }),
         )
         .route(
-            "/v1/images/generations",
-            post(|h: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+            "/v1/one/config",
+            get(|h: HeaderMap| async move {
                 checked(&h);
-                assert!(h["x-pontex-request-id"].to_str().unwrap().starts_with("one-"));
-                assert_eq!(body["model"], "image-model");
-                let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG fake");
-                axum::Json(json!({ "data": [{ "b64_json": png }] }))
+                // 契约第 6 节：带 One 自己的版本和契约版本；第二次起带 ETag，内容没变回 304。
+                let agent = h.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+                let contract = h.get("x-pontex-one-contract").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+                assert!(agent.starts_with("PonteX-One/") && contract.starts_with("media="), "{agent} {contract}");
+                if h.get("if-none-match").and_then(|v| v.to_str().ok()) == Some("\"r1\"") {
+                    hit("one-config 304".into());
+                    return StatusCode::NOT_MODIFIED.into_response();
+                }
+                hit("one-config 200".into());
+                // 空的 types：推荐照旧用随包的，不影响下面的断言。
+                ([("etag", "\"r1\"")], axum::Json(json!({ "schema": 1, "revision": 1, "types": {}, "features": {} }))).into_response()
+            }),
+        )
+        .route(
+            "/v1/models/*id",
+            get(|axum::extract::Path(id): axum::extract::Path<String>| async move {
+                hit(format!("model {id}"));
+                if id == "google/veo-3.1-fast" {
+                    axum::Json(json!({ "id": id, "modality": "video", "video_spec": { "seconds": { "options": [4, 6, 8] } } })).into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+            }),
+        )
+        .route(
+            "/v1/images/generations",
+            post(move |h: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+                checked(&h);
+                let id = request_id(&h);
+                let model = body["model"].as_str().unwrap().to_string();
+                hit(format!("generations {model}"));
+                // 出图接口收参考图只认 images / image / input_references 中的一个（决策 0335）。
+                let fields = ["images", "image", "input_references"].iter().filter(|f| body.get(**f).is_some()).count();
+                assert!(fields <= 1, "{body}");
+                if let Some(refs) = body.get("input_references") {
+                    assert_eq!(refs[0]["type"], "image_url", "{body}");
+                    assert!(refs[0]["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+                }
+                // gpt-image 的出图接口不收参考图（客户文档「按 token 计费的出图型号」），扣费前拒。
+                if model.starts_with("openai/") && fields > 0 {
+                    return rejected(StatusCode::BAD_REQUEST, "IMAGE_INPUT_UNSUPPORTED", "this model does not accept input images on /v1/images/generations");
+                }
+                // gpt-image-2 没给画质时 One 填 medium；别的型号 One 不替它填。
+                let given = body["prompt"].as_str().unwrap().contains("高画质");
+                match (model.as_str(), given) {
+                    ("openai/gpt-image-2", false) => assert_eq!(body["quality"], "medium", "{body}"),
+                    (_, false) => assert!(body.get("quality").is_none(), "{body}"),
+                    (_, true) => assert_eq!(body["quality"], "high", "{body}"),
+                }
+                // 先扣费再转发；上游出错就全额退回（用量记 refunded，outcome 仍是 success，线上实测）。
+                if body["prompt"].as_str().unwrap().contains("线路故障") && model.starts_with("openai/") {
+                    ledger(&id, json!({ "request_id": id, "status": "refunded", "outcome": "success", "charged_amount": "0.00000000" }));
+                    return rejected(StatusCode::SERVICE_UNAVAILABLE, "UPSTREAM_ERROR", "service temporarily unavailable, please try again later");
+                }
+                ledger(&id, charged(&id));
+                png(&model).into_response()
+            }),
+        )
+        .route(
+            "/v1/images/edits",
+            post(move |h: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+                checked(&h);
+                let id = request_id(&h);
+                let model = body["model"].as_str().unwrap().to_string();
+                hit(format!("edits {model}"));
+                // 改图接口只给 OpenAI 类线路（决策 0428），只收 images；别的型号在扣费前就拒，不留用量记录。
+                if !model.starts_with("openai/") {
+                    return rejected(StatusCode::BAD_REQUEST, "ENDPOINT_NOT_SUPPORTED_FOR_MODEL", "this model does not support /v1/images/edits: send input images to /v1/images/generations");
+                }
+                assert!(body.get("input_references").is_none() && body["images"][0]["image_url"].is_string(), "{body}");
+                ledger(&id, charged(&id));
+                png(&model).into_response()
             }),
         )
         .route(
             "/v1/audio/speech",
-            post(|axum::Json(body): axum::Json<Value>| async move {
+            post(|h: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+                let id = request_id(&h);
                 // 第一次说太忙（网关已退回）：One 要按 Retry-After 排队再交，不打扰 Agent。
                 static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
                 if CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
@@ -709,6 +876,7 @@ async fn fake_gateway() -> String {
                 assert_eq!(body["model"], "qwen/qwen-audio-3.0-tts-flash");
                 assert_eq!(body["voice"], "qwen-audio-3.0-tts-flash-longlanqinluan");
                 assert_eq!(body["response_format"], "mp3");
+                ledger(&id, charged(&id));
                 ([("content-type", "audio/mpeg")], b"ID3 fake speech".to_vec()).into_response()
             }),
         )
@@ -720,12 +888,16 @@ async fn fake_gateway() -> String {
                 // 默认挑测过的型号，而不是目录里排在前面的；要分段和时间。
                 assert!(form.contains("qwen/qwen3-asr-1.7b") && form.contains("verbose_json"), "{form}");
                 let text = if form.contains("filename=\"part2.wav\"") { "第二句。" } else { "第一句。" };
+                let id = request_id(&h);
+                ledger(&id, charged(&id));
                 axum::Json(json!({ "text": text, "duration": 1.0, "segments": [] }))
             }),
         )
         .route(
             "/v1/chat/completions",
-            post(|axum::Json(body): axum::Json<Value>| async move {
+            post(|h: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+                let id = request_id(&h);
+                ledger(&id, charged(&id));
                 assert_eq!(body["model"], "google/lyria-3-clip-preview");
                 assert_eq!(body["stream"], true);
                 assert!(body["messages"][0]["content"].as_str().unwrap().contains("Instrumental only"));
@@ -741,9 +913,32 @@ async fn fake_gateway() -> String {
         )
         .route(
             "/v1/videos",
-            post(|axum::Json(body): axum::Json<Value>| async move {
-                // 网关要求时长和分辨率写明：不写会按最贵的档收。
-                assert_eq!(body["duration"], 5.0);
+            post(|h: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+                let id = request_id(&h);
+                hit(format!("videos {} {}", body["model"].as_str().unwrap(), body["duration"]));
+                // 时长只收整秒（上游：expected int）。下面几种拒绝都是线上实测的原文。
+                let seconds = body["duration"].as_u64().unwrap_or_else(|| panic!("时长要写成整秒：{body}"));
+                match body["model"].as_str().unwrap() {
+                    // 网关预检，扣费前拒，没有用量记录。
+                    "google/veo-3.1-lite" if seconds != 8 => {
+                        return rejected(StatusCode::BAD_REQUEST, "INVALID_REQUEST", r#"field "duration" must be 8 seconds for this model"#);
+                    }
+                    "google/gemini-omni-1.2-flash" if !(3..=15).contains(&seconds) => {
+                        let message = r#"field "duration" must be a whole number of seconds from 3 to 15 for this model"#;
+                        return rejected(StatusCode::BAD_REQUEST, "INVALID_REQUEST", message);
+                    }
+                    // 上游拒绝：先扣后退（用量记 refunded）。
+                    "google/veo-3.1" | "google/veo-3.1-fast" if ![4, 6, 8].contains(&seconds) => {
+                        ledger(&id, json!({ "request_id": id, "status": "refunded", "outcome": "success", "charged_amount": "0.00000000" }));
+                        let message = format!("Duration {seconds}s is not supported for this model. Supported durations: 4, 6, 8s");
+                        return rejected(StatusCode::BAD_REQUEST, "UPSTREAM_REJECTED", &message);
+                    }
+                    // 配置里没写、只说做不了、不说能做哪些的（声明式渠道的写法）。
+                    "a-vendor/first-video" if seconds != 6 => {
+                        return rejected(StatusCode::BAD_REQUEST, "INVALID_REQUEST", &format!(r#"duration "{seconds}" is not supported by this model"#));
+                    }
+                    _ => {}
+                }
                 assert_eq!(body["resolution"], "720p");
                 // 声音一律写明，别名不再出现（两个都写且相反，网关会拒）。
                 let audio = body["generate_audio"].as_bool().expect("generate_audio 要写明");
@@ -759,6 +954,7 @@ async fn fake_gateway() -> String {
                     (_, true) => "vid_sound",
                     (_, false) => "vid_silent",
                 };
+                ledger(&id, charged(&id));
                 (StatusCode::ACCEPTED, axum::Json(json!({ "id": job, "status": "queued" }))).into_response()
             }),
         )
@@ -775,11 +971,11 @@ async fn fake_gateway() -> String {
         .route(
             "/v1/usage/:request_id",
             get(|axum::extract::Path(request_id): axum::extract::Path<String>| async move {
-                // 出图按 ◆0.03 扣，外加一点工具费；其余的照「已扣费、没有金额」回，看 One 不乱写数。
-                if request_id.starts_with("one-") {
-                    axum::Json(json!({ "request_id": request_id, "status": "charged", "charged_amount": "0.03000000", "tool_charged_amount": "0.00500000" }))
-                } else {
-                    axum::Json(json!({ "request_id": request_id, "status": "charged" }))
+                // 照记下的回；出图、视频之外的（配音、转写、音乐）照「已扣费」回。扣费前就拒的没有记录：404。
+                let found = LEDGER.lock().unwrap().iter().rev().find(|(id, _)| *id == request_id).map(|(_, usage)| usage.clone());
+                match found {
+                    Some(usage) => axum::Json(usage).into_response(),
+                    None => StatusCode::NOT_FOUND.into_response(),
                 }
             }),
         )
@@ -811,7 +1007,7 @@ fn a_real_mcp_client_makes_an_image_and_a_video() {
     tauri::async_runtime::block_on(async move {
         let gateway = fake_gateway().await;
         let _env = crate::test_support::EnvVars::new().set("PONTEX_ONE_DEV_API", &gateway);
-        let _media = super::media::Media::start(core.clone()).await.expect("媒体 MCP 没起来");
+        let media = super::media::Media::start(core.clone()).await.expect("媒体 MCP 没起来");
         let state = core.media_state();
         let url = format!("http://127.0.0.1:{}/mcp", state.port.unwrap());
 
@@ -854,6 +1050,97 @@ fn a_real_mcp_client_makes_an_image_and_a_video() {
         // 实际扣了多少跟着结果回来（含工具费），Agent 拿它乘数量报价。
         let cost = image.structured_content.as_ref().unwrap()["cost"].as_f64().unwrap();
         assert!((cost - 0.035).abs() < 1e-9, "{cost}");
+        // 没点名：用 PonteX 推荐的（gpt-image-2），不是目录里排第一的；画质 One 填 medium（假网关核对）。
+        assert_eq!(image.structured_content.as_ref().unwrap()["model"], "openai/gpt-image-2");
+        assert!(image.content[0].as_text().unwrap().text.contains("◆0.0350"));
+        assert!(image.structured_content.as_ref().unwrap().get("note").is_none(), "没要尺寸就不提尺寸：{image:?}");
+        // 要了尺寸、模型自己出了别的比例：提醒裁切。Agent 给的画质照给。
+        let sized = client
+            .call_tool(call("pontex_generate_image", json!({ "prompt": "高画质横幅", "size": "1024x1024", "quality": "high", "output_dir": out })))
+            .await
+            .unwrap();
+        let sized = sized.structured_content.unwrap();
+        assert!(sized["note"].as_str().unwrap().contains("1199x1312"), "{sized}");
+
+        // 带参考图（默认 gpt-image-2）：直接走改图接口、写 images，一次就成。
+        fs::create_dir_all(&out).unwrap();
+        let reference = out.join("ref.png");
+        fs::write(&reference, b"\x89PNG reference").unwrap();
+        let reference = reference.display().to_string();
+        let gpt = client
+            .call_tool(call("pontex_generate_image", json!({ "prompt": "海报", "reference_images": [reference], "output_dir": out })))
+            .await
+            .unwrap();
+        assert_eq!(gpt.is_error, Some(false), "{gpt:?}");
+        assert_eq!((hits("edits openai/"), hits("generations openai/")), (1, 2));
+
+        // Gemini 带参考图（截图那一单）：先走改图接口，扣费前被拒 → 改走出图接口，参考图写成 input_references。
+        let with_ref = client
+            .call_tool(call(
+                "pontex_generate_image",
+                json!({ "prompt": "把礼盒换成红色", "model": "google/gemini-3.1-flash-image", "reference_images": [reference], "output_dir": out }),
+            ))
+            .await
+            .unwrap();
+        let made = with_ref.structured_content.clone().unwrap();
+        assert_eq!((with_ref.is_error, made["status"].as_str()), (Some(false), Some("done")), "{made}");
+        assert_eq!(made["endpoint"], "/v1/images/generations");
+        assert_eq!((hits("edits google/"), hits("generations google/")), (1, 1));
+        // 记住了：同一把 Key、同一个型号再带参考图，直接走出图接口，不再多发一次。
+        let again = client
+            .call_tool(call("pontex_generate_image", json!({ "prompt": "再来一张", "model": "google/gemini-3.1-flash-image", "reference_images": [reference], "output_dir": out })))
+            .await
+            .unwrap();
+        assert_eq!(again.is_error, Some(false), "{again:?}");
+        assert_eq!((hits("edits google/"), hits("generations google/")), (1, 2));
+
+        // 推荐的型号这会儿上游出错（网关已全额退回）：没点名的自动改用备选，结果里说明；画质是 One 填的，换型号时一起拿掉。
+        let switched = client
+            .call_tool(call("pontex_generate_image", json!({ "prompt": "线路故障时的一张图", "output_dir": out })))
+            .await
+            .unwrap();
+        let switched = switched.structured_content.unwrap();
+        assert_eq!((switched["status"].as_str(), switched["model"].as_str()), (Some("done"), Some("google/gemini-3.1-flash-image")), "{switched}");
+        let note = switched["note"].as_str().unwrap();
+        assert!(note.contains("openai/gpt-image-2") && note.contains("费用已自动退回") && note.contains("已改用 google/gemini-3.1-flash-image"), "{note}");
+        // 点名的型号不换：说清楚没生成、钱已退回。
+        let named = client
+            .call_tool(call("pontex_generate_image", json!({ "prompt": "线路故障时的一张图", "model": "omni-x", "output_dir": out })))
+            .await
+            .unwrap();
+        assert_eq!(named.is_error, Some(true));
+        assert!(named.content[0].as_text().unwrap().text.contains("没有「omni-x」"), "{named:?}");
+        let pinned = client
+            .call_tool(call("pontex_generate_image", json!({ "prompt": "线路故障时的一张图", "model": "openai/gpt-image-2", "output_dir": out })))
+            .await
+            .unwrap();
+        let pinned_text = &pinned.content[0].as_text().unwrap().text;
+        assert_eq!(pinned.is_error, Some(true));
+        assert!(pinned_text.contains("费用已自动退回") && !pinned_text.contains("已改用"), "{pinned_text}");
+
+        // 常见的另一种写法照样能用，不让 Agent 多跑一趟：参考图写成 images、型号写进 options；张数超了按 10 张出并说明。
+        let alias = client
+            .call_tool(call("pontex_generate_image", json!({ "prompt": "猫", "images": reference, "options": { "model": "openai/gpt-image-2" }, "n": 12, "output_dir": out })))
+            .await
+            .unwrap();
+        let alias = alias.structured_content.unwrap();
+        assert_eq!((alias["status"].as_str(), alias["endpoint"].as_str()), (Some("done"), Some("/v1/images/edits")), "{alias}");
+        assert!(alias["note"].as_str().unwrap().contains("这次出 10 张"), "{alias}");
+
+        // 真没法猜的才停下：不认识的参数、http 图、空提示词、型号类别不对。都在本地拒绝，一个请求都不发。
+        let before = HITS.lock().unwrap().len();
+        for args in [
+            json!({ "prompt": "猫", "pictures": [reference] }),
+            json!({ "prompt": "猫", "reference_images": ["http://example.com/a.png"] }),
+            json!({ "prompt": "  " }),
+            json!({ "prompt": "猫", "model": "google/gemini-omni-1.2-flash" }),
+            json!({ "prompt": "猫", "options": { "provider": "x" } }),
+        ] {
+            let refused = client.call_tool(call("pontex_generate_image", args.clone())).await.unwrap();
+            assert_eq!(refused.is_error, Some(true), "{args}");
+            assert!(refused.content[0].as_text().unwrap().text.contains("没有扣费") || args.get("model").is_some(), "{args}: {refused:?}");
+        }
+        assert_eq!(HITS.lock().unwrap().len(), before, "本地就该拒绝，不该发请求");
 
         // 视频默认带声音；Agent 说不要就无声；模型不出声音时按「是不是 Agent 指定的」分别处理。
         let make = |args: Value| {
@@ -873,6 +1160,7 @@ fn a_real_mcp_client_makes_an_image_and_a_video() {
         };
         let with_sound = make(json!({ "prompt": "开箱，她笑着说：“真好看。”", "output_dir": out })).await;
         assert_eq!(with_sound["status"], "done", "{with_sound}");
+        assert_eq!(with_sound["model"], "google/gemini-omni-1.2-flash", "没点名就用推荐的视频型号：{with_sound}");
         assert_eq!(with_sound["audio"], json!({ "on": true, "chosen": false }));
         assert!(with_sound.get("note").is_none(), "有音轨就不用提醒：{with_sound}");
         let mp4 = with_sound["files"][0].as_str().unwrap();
@@ -897,6 +1185,47 @@ fn a_real_mcp_client_makes_an_image_and_a_video() {
         let late = make(json!({ "prompt": "空镜", "model": "late-mute-model", "output_dir": out })).await;
         assert_eq!((late["status"].as_str(), late["audio"]["on"].as_bool()), (Some("done"), Some(false)), "{late}");
         assert!(late["note"].as_str().unwrap().contains("不出声音"));
+
+        // 时长不因为差几秒就卡住。
+        // 1. 没给时长、配置里写了只做 8 秒：直接按 8 秒交，一次就对，不用说明。
+        let veo = make(json!({ "prompt": "海浪", "model": "google/veo-3.1-lite", "output_dir": out })).await;
+        assert_eq!(veo["status"], "done", "{veo}");
+        assert!(veo.get("note").is_none(), "{veo}");
+        assert_eq!((hits("videos google/veo-3.1-lite 5"), hits("videos google/veo-3.1-lite 8")), (0, 1));
+        // 2. Agent 给了 5 秒：照交（别的渠道也许做得了，不拿配置去猜、不多收钱）；网关说只做 8 秒 → 按 8 秒做，说清楚按 8 秒计费、怎么补救。
+        let five = make(json!({ "prompt": "海浪", "model": "google/veo-3.1-lite", "duration": 5, "output_dir": out })).await;
+        assert_eq!(five["status"], "done", "{five}");
+        let note = five["note"].as_str().unwrap();
+        assert!(note.contains("按 8 秒生成、按 8 秒计费") && note.contains("剪掉"), "{note}");
+        assert_eq!((hits("videos google/veo-3.1-lite 5"), hits("videos google/veo-3.1-lite 8")), (1, 2));
+        // 3. 这把 Key 上学到了：再要 5 秒直接按 8 秒交，不再白跑一次。
+        let learned = make(json!({ "prompt": "海浪", "model": "google/veo-3.1-lite", "duration": 5, "output_dir": out })).await;
+        assert_eq!(learned["status"], "done", "{learned}");
+        assert!(learned["note"].as_str().unwrap().contains("按 8 秒计费"), "{learned}");
+        assert_eq!((hits("videos google/veo-3.1-lite 5"), hits("videos google/veo-3.1-lite 8")), (1, 3));
+        // 4. 上游才拒绝的（先扣后退，线上 Veo 3.1 的原文）：钱退回了才重交，换成能做的里不短于 5 秒的最短的 6 秒。
+        let veo31 = make(json!({ "prompt": "海浪", "model": "google/veo-3.1", "duration": 5, "output_dir": out })).await;
+        assert_eq!(veo31["status"], "done", "{veo31}");
+        assert!(veo31["note"].as_str().unwrap().contains("按 6 秒生成"), "{veo31}");
+        assert_eq!((hits("videos google/veo-3.1 5"), hits("videos google/veo-3.1 6")), (1, 1));
+        // 4b. 中台 R11 上线后：目录直接写了能做的时长，第一次就按 6 秒交，不再先被拒（先扣后退）一次；这把 Key 只问一次目录。
+        let fast = make(json!({ "prompt": "海浪", "model": "google/veo-3.1-fast", "duration": 5, "output_dir": out })).await;
+        assert_eq!(fast["status"], "done", "{fast}");
+        assert!(fast["note"].as_str().unwrap().contains("按 6 秒生成"), "{fast}");
+        assert_eq!((hits("videos google/veo-3.1-fast 5"), hits("videos google/veo-3.1-fast 6")), (0, 1));
+        let again = make(json!({ "prompt": "海浪", "model": "google/veo-3.1-fast", "duration": 5, "output_dir": out })).await;
+        assert_eq!(again["status"], "done", "{again}");
+        assert_eq!(hits("model google/veo-3.1-fast"), 1);
+        // 5. 要得比最长还长：按最长做，说可以分几段接起来。小数秒取整。
+        let long = make(json!({ "prompt": "海浪", "duration": 20, "output_dir": out })).await;
+        assert_eq!(long["status"], "done", "{long}");
+        assert!(long["note"].as_str().unwrap().contains("按 15 秒生成") && long["note"].as_str().unwrap().contains("分几段"), "{long}");
+        let half = make(json!({ "prompt": "海浪", "duration": 5.5, "output_dir": out })).await;
+        assert_eq!(hits("videos google/gemini-omni-1.2-flash 6"), 1, "{half}");
+        // 6. 只说做不了、不说能做哪些：没法猜，照网关原因说，不花钱，Agent 看 list_models 换时长或型号。
+        let unknown = make(json!({ "prompt": "海浪", "model": "a-vendor/first-video", "output_dir": out })).await;
+        assert_eq!(unknown["error"], "FAILED", "{unknown}");
+        assert_eq!(hits("videos a-vendor/first-video"), 1);
 
         // 要了声音、成片里却没有音轨：照实提醒。
         let quiet = make(json!({ "prompt": "海浪声", "model": "quiet-model", "output_dir": out })).await;
@@ -936,10 +1265,21 @@ fn a_real_mcp_client_makes_an_image_and_a_video() {
         assert!(song.get("text").is_none());
 
         let models = client.call_tool(call("pontex_list_models", json!({}))).await.unwrap();
+        let listed = models.content[0].as_text().unwrap().text.clone();
+        assert!(!listed.contains("第一个是默认") && listed.contains("★ openai/gpt-image-2"), "{listed}");
+        assert!(listed.contains("google/veo-3.1-lite（只做 8 秒）") && listed.contains("可选 3–15 秒"), "{listed}");
         let catalog = models.structured_content.unwrap();
-        assert_eq!(catalog["image"], json!(["image-model"]));
-        assert_eq!(catalog["video"], json!(["video-model", "mute-model", "quiet-model", "late-mute-model"]));
-        // 测过的型号排第一（默认用它），其余照目录。
+        // PonteX 推荐的排第一（默认用它），其余照目录；旧脚本读的每类数组照旧。
+        assert_eq!(catalog["image"], json!(["openai/gpt-image-2", "google/gemini-3.1-flash-image", "a-vendor/first-image"]));
+        assert_eq!(catalog["types"]["image"]["default"], "openai/gpt-image-2");
+        assert_eq!(catalog["types"]["image"]["source"], "recommended");
+        assert_eq!(catalog["types"]["image"]["recommended"][1]["name"], "Nano Banana 2.1");
+        assert_eq!(catalog["types"]["image"]["recommended"][1]["when"], "想要不同的画风对比");
+        assert_eq!(
+            catalog["video"],
+            json!(["google/gemini-omni-1.2-flash", "a-vendor/first-video", "google/veo-3.1", "google/veo-3.1-lite", "google/veo-3.1-fast", "video-model", "mute-model", "quiet-model", "late-mute-model"])
+        );
+        assert_eq!(catalog["types"]["video"]["recommended"][0]["durations"], "可选 3–15 秒");
         assert_eq!(catalog["speech"], json!(["qwen/qwen-audio-3.0-tts-flash", "speech-model"]));
         assert_eq!(catalog["transcription"], json!(["qwen/qwen3-asr-1.7b", "assemblyai/universal"]));
         assert_eq!(catalog["music"], json!(["google/lyria-3-clip-preview"]));
@@ -947,6 +1287,36 @@ fn a_real_mcp_client_makes_an_image_and_a_video() {
         assert_eq!(catalog["voices"][0]["voice"], "longlanqinluan");
         assert_eq!(catalog["timed_transcription"], false);
         assert!(catalog.get("text").is_none());
+
+        // 界面的「默认型号」下拉框：和 Agent 看到的同一份，一个字节都不差。
+        let shown = media.choices().await.unwrap();
+        assert_eq!(shown["types"], catalog["types"]);
+        // 固定一个型号：下拉框和 Agent 两边一起变；改回跟随推荐，两边一起回来。
+        media.pin("image", Some("google/gemini-3.1-flash-image".into())).unwrap();
+        let pinned = media.choices().await.unwrap();
+        assert_eq!(pinned["types"]["image"]["default"], "google/gemini-3.1-flash-image");
+        assert_eq!(pinned["types"]["image"]["source"], "pinned");
+        assert_eq!(pinned["pinned"]["image"], "google/gemini-3.1-flash-image");
+        let again = client.call_tool(call("pontex_list_models", json!({}))).await.unwrap().structured_content.unwrap();
+        assert_eq!(again["types"], pinned["types"]);
+        media.pin("image", None).unwrap();
+        assert_eq!(media.choices().await.unwrap()["types"]["image"]["default"], "openai/gpt-image-2");
+        // 固定的型号这把 Key 用不了：照常用推荐的生成，并在「注意」里说出来。
+        media.pin("image", Some("x/gone".into())).unwrap();
+        let made = client.call_tool(call("pontex_generate_image", json!({ "prompt": "白底产品图", "output_dir": out }))).await.unwrap();
+        let made = made.structured_content.unwrap();
+        assert_eq!(made["model"], "openai/gpt-image-2", "{made}");
+        assert!(made["note"].as_str().unwrap_or_default().contains("固定的 x/gone 这把 Key 用不了"), "{made}");
+        let shown = media.choices().await.unwrap();
+        assert_eq!(shown["pinned"]["image"], "x/gone");
+        assert_eq!(shown["types"]["image"]["default"], "openai/gpt-image-2");
+        media.pin("image", None).unwrap();
+        assert!(media.pin("hologram", None).is_err());
+
+        // 后台配置：启动时取过一次（200，记下 ETag），再取带上 ETag，内容没变回 304。
+        let wait = media.refresh_config().await.unwrap();
+        assert!(hits("one-config 200") >= 1 && hits("one-config 304") >= 1, "200 {} / 304 {}", hits("one-config 200"), hits("one-config 304"));
+        assert_eq!(wait, super::media::remote::EVERY);
 
         // 新会话里问「刚才那些呢」：不传编号也找得到（最近 10 条）。
         let recent = client.call_tool(call("pontex_get_generation", json!({}))).await.unwrap();

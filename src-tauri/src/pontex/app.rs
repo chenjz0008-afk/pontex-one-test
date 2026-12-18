@@ -19,9 +19,11 @@ use super::media::{self, Media};
 use super::skills::{self, Installed, Preview, Ready};
 use super::store::{Prefs, Target, Verify};
 use super::upstream::{self, Engine};
-use super::{autostart, catalog, diagnose, mcp, places, toolbox, tray, update, verify};
+use super::{autostart, catalog, diagnose, frame, mcp, places, toolbox, tray, update, verify};
 
 const EVENT_STATE: &str = "px://state";
+/// 上一次报给界面的最大化状态：只在变了时再报。
+static WAS_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 /// 有新的安装请求排进来了（技能或合集），界面去取队首。
 const EVENT_SKILL: &str = "px://skill";
 /// 收到一个不认识的链接（多半是网页比这个版本新）。不带内容。
@@ -678,7 +680,15 @@ async fn px_mcp_toggle(runtime: State<'_, Runtime>, id: String, agent: AgentId, 
     let core = runtime.core()?;
     let _guard = core.op.lock().await;
     let worker = core.clone();
-    blocking(move || worker.engine().mcp_toggle(&id, agent, enabled)).await?
+    blocking(move || {
+        worker.engine().mcp_toggle(&id, agent, enabled)?;
+        // 用户动了 PonteX 内置工具的开关：从此归用户管，「还原到接入前」不替用户撤，也不再自动打开。
+        if id == super::media::MCP_ID {
+            super::media::setup::handed_over(&worker, agent);
+        }
+        Ok(())
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -721,6 +731,22 @@ async fn px_media_abilities(runtime: State<'_, Runtime>) -> Result<Option<media:
         Some(media) => Ok(media.abilities().await),
         None => Ok(None),
     }
+}
+
+/// 「默认型号」下拉框：和 Agent 调 `pontex_list_models` 看到的同一份。没连 Key、媒体服务没起来时 `None`。
+#[tauri::command]
+async fn px_media_choices(runtime: State<'_, Runtime>) -> Result<Option<serde_json::Value>, String> {
+    match runtime.media.get().cloned() {
+        Some(media) => media.choices().await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// 固定某一类的默认型号；`model` 为空 = 跟随推荐。
+#[tauri::command]
+async fn px_media_pin(runtime: State<'_, Runtime>, kind: String, model: Option<String>) -> Result<(), String> {
+    let media = runtime.media.get().cloned().ok_or("NOT_CONNECTED")?;
+    blocking(move || media.pin(&kind, model)).await?
 }
 
 /// 试着连一下：`ok` 能用、`login` 要先登录、`failed` 连不上（带原因）。
@@ -1222,6 +1248,8 @@ fn run_core(app: &AppHandle, core: Arc<Core>) {
         }
     });
     let handle = app.clone();
+    // 取后台配置时带上 One 自己的版本号（不是上游引擎的）。
+    media::remote::set_version(app.package_info().version.to_string());
     tauri::async_runtime::spawn(async move {
         // 本机媒体 MCP 先起来，第一次检测就能把它配进 Agent。
         if let Some(media) = Media::start(core.clone()).await {
@@ -1334,6 +1362,9 @@ pub fn run() {
             }
 
             tray::create(&handle)?;
+            if let Some(window) = handle.get_webview_window("main") {
+                frame::prepare(&window);
+            }
             if let Some(core) = &core {
                 paint_window(&handle, &core.prefs());
             }
@@ -1355,6 +1386,20 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // 顶栏里的窗口按钮（Windows）跟着变：最大化 ↔ 向下还原，后台时图标变淡。
+            match event {
+                WindowEvent::Resized(_) => {
+                    if let Ok(maximized) = window.is_maximized() {
+                        if WAS_MAXIMIZED.swap(maximized, Ordering::Relaxed) != maximized {
+                            let _ = window.emit(frame::EVENT_MAXIMIZED, maximized);
+                        }
+                    }
+                }
+                WindowEvent::Focused(focused) => {
+                    let _ = window.emit(frame::EVENT_FOCUSED, *focused);
+                }
+                _ => {}
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle();
                 let to_tray = app
@@ -1372,6 +1417,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            frame::px_window,
+            frame::px_snap_zone,
             px_snapshot,
             px_refresh,
             px_check_key,
@@ -1419,6 +1466,8 @@ pub fn run() {
             px_mcp_delete,
             px_mcp_check,
             px_media_abilities,
+            px_media_choices,
+            px_media_pin,
             px_pending_take,
             px_mcp_runtimes,
             px_clipboard_text,

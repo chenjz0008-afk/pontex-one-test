@@ -34,12 +34,17 @@ export function defaultAgents(members: CollectionMemberPreview[]): AgentId[] {
   return defaultTargets(ready).filter((agent) => ready.some((m) => needsWork(m, [agent])));
 }
 
-/** 装着、网站对每个成员都验证过的 Agent。 */
+/** 装着、而且网站对每个成员都验证过的 Agent；或者已经装着其中某个技能的旧版（用户以前就选了在那里用，这次一起更新，
+ *  免得两个 Agent 里版本不一致）。本地改过的（modified）不算：不替用户覆盖自己的修改。 */
 function defaultTargets(ready: CollectionMemberPreview[]): AgentId[] {
   return (ready[0]?.preview?.targets ?? [])
     .filter((x) => x.installed)
     .map((x) => x.agent)
-    .filter((agent) => ready.every((m) => m.preview!.targets.find((x) => x.agent === agent)?.verified));
+    .filter(
+      (agent) =>
+        ready.every((m) => m.preview!.targets.find((x) => x.agent === agent)?.verified) ||
+        ready.some((m) => m.preview!.targets.find((x) => x.agent === agent)?.state.kind === "update"),
+    );
 }
 
 /** 装好后说的那句话：网页上选了片型就用那一种的，否则用合集的。 */

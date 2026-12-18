@@ -41,6 +41,12 @@ export function Home({ snapshot, t }: { snapshot: Snapshot; t: T }) {
     }
   }
 
+  /** 改 PonteX 主模型：和切换一样说清楚什么时候生效（正在用 PonteX：新开的会话；用原生：切到 PonteX 后）。 */
+  async function changeModel(agent: Agent, model: string) {
+    const ok = await act(agent.id, () => api.setModel(agent.id, model));
+    if (ok) toast({ text: t.modelChanged(agent.label, model), sub: t.modelChangedSub(agent.label, agent.current === "pontex") });
+  }
+
   /** 切 PonteX / 原生：说清楚要彻底关闭再打开才生效，能撤销。 */
   async function pick(agent: Agent, target: Target) {
     const before = agent.current;
@@ -95,6 +101,7 @@ export function Home({ snapshot, t }: { snapshot: Snapshot; t: T }) {
             open={open === agent.id}
             toggle={() => setOpen(open === agent.id ? null : agent.id)}
             act={(work) => void act(agent.id, work)}
+            setModel={(model) => void changeModel(agent, model)}
             pick={(target) => void pick(agent, target)}
             firstTime={!snapshot.prefs.launched_once}
             progress={progress[agent.id]}
@@ -148,6 +155,7 @@ function Row(props: {
   open: boolean;
   toggle: () => void;
   act: (work: () => Promise<unknown>) => void;
+  setModel: (model: string) => void;
   progress?: Progress;
   connected: boolean;
   onInstall: () => void;
@@ -231,7 +239,7 @@ function Row(props: {
           <Button kind="quiet" onClick={() => props.onHint(false)}>{t.gotIt}</Button>
         </div>
       )}
-      {props.open && <Detail agent={agent} t={t} locked={props.locked || busy} act={act} ask={props.ask} />}
+      {props.open && <Detail agent={agent} t={t} locked={props.locked || busy} act={act} setModel={props.setModel} ask={props.ask} />}
     </li>
   );
 }
@@ -267,7 +275,7 @@ function Segment({ agent, t, connected, disabled, onPick }: { agent: Agent; t: T
   );
 }
 
-function Detail({ agent, t, locked, act, ask }: { agent: Agent; t: T; locked: boolean; act: (work: () => Promise<unknown>) => void; ask: (what: "remove" | "restore") => void }) {
+function Detail({ agent, t, locked, act, setModel, ask }: { agent: Agent; t: T; locked: boolean; act: (work: () => Promise<unknown>) => void; setModel: (model: string) => void; ask: (what: "remove" | "restore") => void }) {
   const unusable = agent.install.state === "missing" || agent.install.state === "broken";
   const version = agent.install.state === "installed" ? agent.install.version : null;
   return (
@@ -284,13 +292,15 @@ function Detail({ agent, t, locked, act, ask }: { agent: Agent; t: T; locked: bo
                 id={`model-${agent.id}`}
                 value={agent.model ?? ""}
                 disabled={locked}
-                onChange={(event) => act(() => api.setModel(agent.id, event.target.value))}
+                onChange={(event) => setModel(event.target.value)}
               >
                 {(!agent.model || !agent.options.includes(agent.model)) && (
                   <option value={agent.model ?? ""}>{agent.model ?? "—"}</option>
                 )}
                 {agent.options.map((id) => <option key={id}>{id}</option>)}
               </select>
+              {/* 正在用原生时，这里改的只在切到 PonteX 后才用上：说清楚，免得以为改了没反应 */}
+              {agent.current !== "pontex" && <small className="field-hint">{t.modelOnNative}</small>}
             </dd>
           </>
         )}

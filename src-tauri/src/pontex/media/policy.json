@@ -1,0 +1,51 @@
+{
+  "revision": 0,
+  "types": {
+    "image": {
+      "recommended": [
+        { "id": "openai/gpt-image-2", "label": "均衡推荐", "when": "大多数出图、改图、带参考图，画面里的文字也清楚" },
+        { "id": "google/gemini-3.1-flash-image", "label": "换种画风", "when": "想要不同的画风对比" }
+      ],
+      "fallback": ["google/gemini-3.1-flash-image", "openai/gpt-image-2"],
+      "more": "all",
+      "defaults": { "openai/gpt-image-2": { "quality": "medium" } }
+    },
+    "video": {
+      "recommended": [
+        { "id": "google/gemini-omni-1.2-flash", "label": "均衡推荐", "when": "大多数短视频，3 到 15 秒都能做" }
+      ],
+      "fallback": ["google/veo-3.1-lite"],
+      "more": "all",
+      "defaults": {
+        "google/gemini-omni-1.2-flash": { "seconds": { "min": 3, "max": 15 } },
+        "google/veo-3.1": { "seconds": { "options": [4, 6, 8] } },
+        "google/veo-3.1-fast": { "seconds": { "options": [4, 6, 8] } },
+        "google/veo-3.1-lite": { "duration": 8, "seconds": { "options": [8] } }
+      }
+    },
+    "speech": {
+      "recommended": [
+        { "id": "qwen/qwen-audio-3.0-tts-flash", "label": "均衡推荐", "when": "中文旁白、口播，自带音色表" },
+        { "id": "qwen/qwen-audio-3.0-tts-plus", "label": "更自然", "when": "对声音质感要求高" }
+      ],
+      "fallback": ["minimax/speech-2.8-turbo", "minimax/speech-2.8-hd"],
+      "more": "all"
+    },
+    "transcription": {
+      "recommended": [
+        { "id": "qwen/qwen3-asr-1.7b", "label": "均衡推荐", "when": "中文为主的录音转文字" },
+        { "id": "openai/whisper-large-v3-turbo", "label": "带逐字时间", "when": "做字幕、按文字剪辑" }
+      ],
+      "fallback": ["qwen/qwen3-asr-0.6b", "openai/whisper-large-v3"],
+      "more": "all"
+    },
+    "music": {
+      "recommended": [
+        { "id": "google/lyria-3-clip-preview", "label": "短配乐", "when": "约 30 秒的一段配乐" },
+        { "id": "google/lyria-3-pro-preview", "label": "整首", "when": "指定长度的整首，最长约 3 分钟" }
+      ],
+      "fallback": [],
+      "more": "all"
+    }
+  }
+}

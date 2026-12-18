@@ -4,8 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboar
 import { api, type Agent, type Folder, type Folders } from "./api";
 import { reason, type T } from "./i18n";
 import { Button, useToast } from "./ui";
-
-const isWindows = navigator.userAgent.includes("Windows");
+import { isWindows } from "./Frame";
 
 /** 「打开」做什么：在终端里（弹文件夹）、打开应用，或者没有。 */
 export function opensIn(agent: Agent): "terminal" | "app" | null {
@@ -17,6 +16,12 @@ export function opensIn(agent: Agent): "terminal" | "app" | null {
 }
 
 const base = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+
+/** 同一个文件夹（忽略末尾的斜杠）。 */
+function samePath(a: string, b: string | undefined) {
+  const tidy = (p: string) => p.replace(/[\\/]+$/, "");
+  return Boolean(b) && tidy(a) === tidy(b!);
+}
 
 /** 文件夹显示成名字；系统文件夹用系统里的叫法。 */
 function dirName(t: T, path: string) {
@@ -273,7 +278,8 @@ function FolderMenu(props: {
                 >
                   <FolderIcon />
                   <span className="nm">{folder.name}</span>
-                  <small>{dirName(t, folder.parent)}</small>
+                  {/* 默认位置（~/PonteX）里的不写位置：每行都写「PonteX」既没信息量，又容易被看成「用 PonteX 打开」 */}
+                  {!samePath(folder.parent, data?.default_dir) && <small>{dirName(t, folder.parent)}</small>}
                 </button>
                 <button type="button" className="px" aria-label={t.forgetFolder} title={t.forgetFolder} onClick={() => void forget(folder)}>×</button>
               </div>
