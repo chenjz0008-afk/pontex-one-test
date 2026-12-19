@@ -388,15 +388,19 @@ pub fn supervise() -> i32 {
     1
 }
 
-/// 启动时把上次安装程序的结果写进日志（只有 Windows 有）。
-pub fn report_last_install() {
+/// Windows Installer 正忙着装别的（比如系统更新）：不算没装上，过会儿再安静地试。
+pub const INSTALLER_BUSY: i32 = 1618;
+
+/// 启动时把上次安装程序的结果写进日志（只有 Windows 有），返回版本和退出码。
+pub fn report_last_install() -> Option<(String, i32)> {
     let file = std::env::temp_dir().join(INSTALL_RESULT);
-    let Ok(text) = std::fs::read_to_string(&file) else { return };
+    let text = std::fs::read_to_string(&file).ok()?;
     let _ = std::fs::remove_file(&file);
     let mut parts = text.split_whitespace();
-    let (version, code) = (parts.next().unwrap_or("?"), parts.next().unwrap_or("?"));
-    // 0：装好了；3010：装好了、要重启电脑才完全生效（不该出现：安装时没有文件被占用）。
+    let (version, code) = (parts.next()?.to_string(), parts.next()?.parse().ok()?);
+    // 0：装好了；3010：装好了、要重启电脑才完全生效（不该出现：安装时没有文件被占用）；1618：安装程序正忙。
     log::info!("[PONTEX] 上次更新到 {version}：安装程序退出码 {code}");
+    Some((version, code))
 }
 
 #[cfg(windows)]
@@ -449,7 +453,8 @@ mod windows {
         let Ok(me) = std::env::current_exe() else { return 2 };
         let exe = super::original(&me);
         // 只接受自己写出的安装包、只从让开的程序里跑：不是这条路进来的一律不做。
-        if exe == me || Path::new(msi) != msi_path(version) || !Path::new(msi).is_file() {
+        let plain = !version.is_empty() && version.chars().all(|c| c.is_ascii_digit() || c == '.');
+        if exe == me || !plain || Path::new(msi) != msi_path(version) || !Path::new(msi).is_file() {
             return 2;
         }
         let quiet = mode == "quiet";

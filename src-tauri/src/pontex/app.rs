@@ -1324,8 +1324,14 @@ fn run_core(app: &AppHandle, core: Arc<Core>) {
                 quiet_update(&quiet_app, &quiet_core).await;
             }
         });
-        std::thread::spawn(|| {
-            update::report_last_install();
+        let installed_core = core.clone();
+        std::thread::spawn(move || {
+            // 上次安静地装时安装程序正忙：不算试过，过会儿再安静地装。
+            if let Some((version, update::INSTALLER_BUSY)) = update::report_last_install() {
+                if installed_core.quiet_update().as_deref() == Some(version.as_str()) {
+                    let _ = installed_core.set_quiet_update(None);
+                }
+            }
             update::sweep_aside();
         });
     }
