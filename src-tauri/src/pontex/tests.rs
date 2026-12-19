@@ -85,6 +85,9 @@ fn report() -> KeyReport {
         "anthropic/claude-sonnet-5",
         "anthropic/claude-haiku-4.5",
         "openai/gpt-6-luna",
+        "openai/gpt-6.2-sol",
+        "openai/gpt-6.3-astra",
+        "openai/gpt-6.1-terra",
         "google/gemini-3.5-flash",
         "x-ai/grok-4.7",
     ]
@@ -531,6 +534,185 @@ fn workbuddy_never_takes_over_a_model_someone_else_added() {
     assert_eq!(same.len(), 1);
     assert_eq!(same[0]["apiKey"], "mine");
     assert!(wb["models"].as_array().unwrap().len() > 1);
+}
+
+/// WorkBuddy 里属于 PonteX 的模型 id，按文件里的顺序。
+fn pontex_models(b: &Box_) -> Vec<String> {
+    json_of(&b.read(WB))["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m[crate::workbuddy_config::OWNER_FIELD] == "pontex-one")
+        .map(|m| m["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// 0.15 的用户：One 当时给 WorkBuddy 加的是 GPT-6 Luna、Claude 和 Gemini，旁边还有用户自己加的模型。
+fn workbuddy_from_0_15(b: &Box_, core: &Core) {
+    connect(core, K1);
+    let engine = core.engine();
+    let mut old = engine.row_settings(AgentId::Workbuddy, "pontex-one").unwrap();
+    old["models"] = json!([
+        { "id": "openai/gpt-6-luna", "supportsToolCall": true },
+        { "id": "anthropic/claude-opus-5.5", "supportsToolCall": true },
+        { "id": "anthropic/claude-sonnet-5", "supportsToolCall": true },
+        { "id": "google/gemini-3.5-pro", "supportsToolCall": true },
+    ]);
+    engine
+        .put_row(AgentId::Workbuddy, super::templates::row("pontex-one", "PonteX", "custom", old))
+        .unwrap();
+    ok(core.switch(AgentId::Workbuddy, Target::Pontex));
+    let mut wb = json_of(&b.read(WB));
+    wb["models"].as_array_mut().unwrap().insert(0, json!({ "id": "deepseek-chat", "url": "https://mine.test/v1", "apiKey": "mine" }));
+    wb["availableModels"] = json!(["deepseek-chat", "openai/gpt-6-luna", "anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5", "google/gemini-3.5-pro"]);
+    b.put(WB, &serde_json::to_string_pretty(&wb).unwrap());
+    assert_eq!(pontex_models(b).len(), 4);
+}
+
+#[test]
+#[serial_test::serial]
+fn upgrading_swaps_workbuddys_claude_for_the_gpt_tiers_and_keeps_the_users_own() {
+    let b = Box_::new();
+    let core = b.core(&AgentId::ALL);
+    workbuddy_from_0_15(&b, &core);
+    let others: Vec<String> = [CLAUDE, CODEX, GENV, GROK].iter().map(|f| b.read(f)).collect();
+    assert!(core.models_outdated());
+
+    assert_eq!(core.refresh_models(Some(&report())), [AgentId::Workbuddy]);
+    assert_eq!(
+        pontex_models(&b),
+        ["openai/gpt-6.2-sol", "openai/gpt-6.3-astra", "openai/gpt-6.1-terra", "openai/gpt-6-luna"]
+    );
+    let wb = json_of(&b.read(WB));
+    assert_eq!(wb["models"][0]["id"], "deepseek-chat");
+    assert_eq!(wb["models"][0]["apiKey"], "mine");
+    assert_eq!(
+        wb["availableModels"],
+        json!(["deepseek-chat", "openai/gpt-6-luna", "openai/gpt-6.2-sol", "openai/gpt-6.3-astra", "openai/gpt-6.1-terra"])
+    );
+    assert!(!b.read(WB).contains("anthropic/") && !b.read(WB).contains("google/"));
+    assert_eq!(code(&core, AgentId::Workbuddy), Code::Added);
+    // 别的 Agent 一个字节都不动。
+    assert_eq!([CLAUDE, CODEX, GENV, GROK].iter().map(|f| b.read(f)).collect::<Vec<_>>(), others);
+
+    // 只做一次：之后（包括重启）不再动。
+    assert!(!core.models_outdated());
+    let after = b.read(WB);
+    drop(core);
+    let core = b.core(&AgentId::ALL);
+    assert!(!core.models_outdated());
+    assert!(core.refresh_models(Some(&report())).is_empty());
+    assert_eq!(b.read(WB), after);
+}
+
+#[test]
+#[serial_test::serial]
+fn upgrading_never_adds_back_models_the_user_removed_from_workbuddy() {
+    let b = Box_::new();
+    let core = b.core(&AgentId::ALL);
+    workbuddy_from_0_15(&b, &core);
+    let mut wb = json_of(&b.read(WB));
+    wb["models"].as_array_mut().unwrap().retain(|m| m["id"] == "deepseek-chat");
+    b.put(WB, &serde_json::to_string_pretty(&wb).unwrap());
+    let before = b.read(WB);
+
+    assert_eq!(core.refresh_models(Some(&report())), [AgentId::Workbuddy]);
+    assert_eq!(b.read(WB), before);
+    assert!(!core.models_outdated());
+    // 以后自己点「切到 PonteX」，加的是新的几档。
+    ok(core.switch(AgentId::Workbuddy, Target::Pontex));
+    assert_eq!(pontex_models(&b).len(), 4);
+    let ids: Vec<Value> = json_of(&b.read(WB))["models"].as_array().unwrap().iter().map(|m| m["id"].clone()).collect();
+    assert!(!ids.iter().any(|id| id.as_str().unwrap().starts_with("anthropic/")), "{ids:?}");
+}
+
+#[test]
+#[serial_test::serial]
+fn upgrading_waits_while_workbuddy_cannot_be_written_and_finishes_later() {
+    let b = Box_::new();
+    let core = b.core(&AgentId::ALL);
+    workbuddy_from_0_15(&b, &core);
+    let before = b.read(WB);
+    core.set_install(AgentId::Workbuddy, Install::Missing);
+
+    assert!(core.refresh_models(Some(&report())).is_empty());
+    assert_eq!(b.read(WB), before);
+    assert!(core.models_outdated());
+
+    core.set_install(AgentId::Workbuddy, Install::Installed { version: None });
+    // 没联网也行：用上次存下的列表。
+    assert_eq!(core.refresh_models(None), [AgentId::Workbuddy]);
+    assert_eq!(pontex_models(&b)[0], "openai/gpt-6.2-sol");
+    assert!(!b.read(WB).contains("anthropic/"));
+    assert!(!core.models_outdated());
+}
+
+#[test]
+#[serial_test::serial]
+fn a_key_that_only_has_claude_loses_the_old_models_and_waits_for_gpt() {
+    let b = Box_::new();
+    let core = b.core(&AgentId::ALL);
+    workbuddy_from_0_15(&b, &core);
+    let mut claude_only = report();
+    claude_only.models.retain(|m| m.id.starts_with("anthropic/"));
+
+    assert_eq!(core.refresh_models(Some(&claude_only)), [AgentId::Workbuddy]);
+    assert!(pontex_models(&b).is_empty());
+    let wb = json_of(&b.read(WB));
+    assert_eq!(wb["models"].as_array().unwrap().len(), 1);
+    assert_eq!(wb["models"][0]["id"], "deepseek-chat");
+    assert_eq!(code(&core, AgentId::Workbuddy), Code::NoModel);
+    assert!(!core.models_outdated());
+
+    // GPT 开通了：备好新的几档，提示添加；用户点了才加。
+    assert_eq!(core.models_arrived(&report()), [AgentId::Workbuddy]);
+    assert!(pontex_models(&b).is_empty());
+    ok(core.switch(AgentId::Workbuddy, Target::Pontex));
+    assert_eq!(
+        pontex_models(&b),
+        ["openai/gpt-6.2-sol", "openai/gpt-6.3-astra", "openai/gpt-6.1-terra", "openai/gpt-6-luna"]
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn when_the_user_already_added_every_gpt_tier_the_old_models_still_go() {
+    let b = Box_::new();
+    let core = b.core(&AgentId::ALL);
+    workbuddy_from_0_15(&b, &core);
+    let mut wb = json_of(&b.read(WB));
+    for id in ["openai/gpt-6.2-sol", "openai/gpt-6.3-astra", "openai/gpt-6.1-terra"] {
+        wb["models"].as_array_mut().unwrap().push(json!({ "id": id, "url": "https://mine.test/v1", "apiKey": "mine" }));
+    }
+    b.put(WB, &serde_json::to_string_pretty(&wb).unwrap());
+    // Luna 还是 One 的：先让用户把它也占了。
+    let mut wb = json_of(&b.read(WB));
+    for m in wb["models"].as_array_mut().unwrap() {
+        if m["id"] == "openai/gpt-6-luna" {
+            *m = json!({ "id": "openai/gpt-6-luna", "url": "https://mine.test/v1", "apiKey": "mine" });
+        }
+    }
+    b.put(WB, &serde_json::to_string_pretty(&wb).unwrap());
+
+    assert_eq!(core.refresh_models(Some(&report())), [AgentId::Workbuddy]);
+    assert!(pontex_models(&b).is_empty());
+    let wb = json_of(&b.read(WB));
+    assert_eq!(wb["models"].as_array().unwrap().len(), 5);
+    assert!(wb["models"].as_array().unwrap().iter().all(|m| m["apiKey"] == "mine"));
+    assert!(!core.models_outdated());
+    assert!(core.snapshot().connected);
+    assert_eq!(core.switch(AgentId::Workbuddy, Target::Pontex).error.as_deref(), Some("WORKBUDDY_MODELS_TAKEN"));
+}
+
+#[test]
+#[serial_test::serial]
+fn a_fresh_install_with_no_key_has_nothing_to_upgrade() {
+    let b = Box_::new();
+    let core = b.core(&AgentId::ALL);
+    assert!(core.models_outdated());
+    assert!(core.refresh_models(None).is_empty());
+    assert!(!core.models_outdated());
+    assert!(b.agent_files().is_empty());
 }
 
 #[test]

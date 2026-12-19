@@ -26,13 +26,26 @@ pub enum Protocol {
 #[derive(Debug, Deserialize)]
 pub struct AgentManifest {
     pub protocol: Protocol,
+    /// 候选清单的版本。改了某个 Agent 的候选就把它加一：升级后已接入的用户按新清单重备一次配置
+    /// （见 `Core::refresh_models`）。没写是 1。
+    #[serde(default = "first_revision")]
+    pub revision: u32,
     roles: indexmap::IndexMap<String, Role>,
+}
+
+fn first_revision() -> u32 {
+    1
 }
 
 #[derive(Debug, Deserialize)]
 struct Role {
     prefer: Vec<String>,
+    /// 前缀，或带一个 `*` 的样式：`*` 只匹配版本号（数字和点），如 `openai/gpt-*-sol` 匹配
+    /// `openai/gpt-6.2-sol`，不匹配 `openai/gpt-6.2-sol-pro`、`openai/gpt-oss-120b`。
     family: Vec<String>,
+    /// 没拿到模型列表（没有额度）时写这个；没写就用 `prefer` 的第一个。
+    #[serde(default)]
+    default: Option<String>,
     #[serde(default)]
     fallback: Option<String>,
     #[serde(default)]
@@ -103,7 +116,7 @@ pub fn resolve(
     for (name, role) in &spec.roles {
         let picked = match &available {
             Some(list) => pick(role, list),
-            None => role.prefer.first().cloned(),
+            None => role.prefer.first().or(role.default.as_ref()).cloned(),
         };
         let picked = if name == "main" {
             let valid = chosen.filter(|id| {
@@ -142,13 +155,27 @@ fn pick(role: &Role, list: &[&ModelInfo]) -> Option<String> {
     }) {
         return Some(found.id.clone());
     }
-    role.family.iter().find_map(|prefix| {
+    role.family.iter().find_map(|pattern| {
         list.iter()
             .map(|m| m.id.as_str())
-            .filter(|id| id.starts_with(prefix.as_str()))
+            .filter(|id| in_family(pattern, id))
             .max_by(|a, b| by_version(a, b))
             .map(str::to_string)
     })
+}
+
+/// 见 [`Role::family`]。
+fn in_family(pattern: &str, id: &str) -> bool {
+    match pattern.split_once('*') {
+        None => id.starts_with(pattern),
+        Some((head, tail)) => id
+            .strip_prefix(head)
+            .and_then(|rest| rest.strip_suffix(tail))
+            .is_some_and(|version| {
+                version.starts_with(|c: char| c.is_ascii_digit())
+                    && version.chars().all(|c| c.is_ascii_digit() || c == '.')
+            }),
+    }
 }
 
 /// 版本高的在后；版本相同，名字短的在后（主版本优先于 `-mini`、`-preview` 这类变体）。
@@ -220,6 +247,82 @@ mod tests {
         let r = resolve(AgentId::GeminiCli, Some(&models), Some(&native), None).unwrap();
         assert_eq!(r.main(), "google/gemini-3.5-flash");
         assert!(resolve(AgentId::GeminiCli, Some(&models), Some(&[]), None).is_none());
+    }
+
+    /// 平台 12-17 的模型列表里 OpenAI 的文本模型，加上别家的几个。
+    fn catalog() -> Vec<ModelInfo> {
+        list(&[
+            "openai/gpt-4.1", "openai/gpt-4o", "openai/gpt-4o-2024-11-20", "openai/gpt-5",
+            "openai/gpt-5-mini", "openai/gpt-5.1-codex-max", "openai/gpt-5.2-chat", "openai/gpt-5.2-pro",
+            "openai/gpt-5.4", "openai/gpt-5.5", "openai/gpt-5.5-pro", "openai/gpt-5.6-luna",
+            "openai/gpt-5.6-sol", "openai/gpt-5.6-sol-pro", "openai/gpt-5.6-terra", "openai/gpt-6-astra",
+            "openai/gpt-6-astra-pro", "openai/gpt-6-luna", "openai/gpt-6-luna-pro", "openai/gpt-6-sol",
+            "openai/gpt-6-sol-pro", "openai/gpt-6.1-sol", "openai/gpt-6.1-sol-pro", "openai/gpt-6.1-terra",
+            "openai/gpt-6.2-astra", "openai/gpt-6.2-astra-pro", "openai/gpt-6.2-sol", "openai/gpt-6.2-sol-pro",
+            "openai/gpt-6.3-astra", "openai/gpt-chat-latest", "openai/gpt-oss-120b", "openai/gpt-oss-20b",
+            "anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "google/gemini-3.5-pro",
+        ])
+    }
+
+    #[test]
+    fn workbuddy_gets_the_newest_gpt_of_each_price_tier_and_nothing_else() {
+        let r = resolve(AgentId::Workbuddy, Some(&catalog()), None, None).unwrap();
+        assert_eq!(
+            r.all(),
+            ["openai/gpt-6.2-sol", "openai/gpt-6.3-astra", "openai/gpt-6.1-terra", "openai/gpt-6-luna"]
+        );
+        assert_eq!(r.context, Some(200_000));
+    }
+
+    #[test]
+    fn a_newer_version_in_a_tier_is_taken_without_a_release() {
+        let mut models = catalog();
+        models.extend(list(&["openai/gpt-6.10-sol", "openai/gpt-6.4-sol-pro", "openai/gpt-7-luna-preview"]));
+        let r = resolve(AgentId::Workbuddy, Some(&models), None, None).unwrap();
+        assert_eq!(r.main(), "openai/gpt-6.10-sol");
+        assert_eq!(r.role("extra3"), "openai/gpt-6-luna");
+    }
+
+    #[test]
+    fn version_patterns_match_plain_versions_only() {
+        let sol = "openai/gpt-*-sol";
+        assert!(in_family(sol, "openai/gpt-6.2-sol"));
+        assert!(in_family(sol, "openai/gpt-6-sol"));
+        for id in ["openai/gpt-6.2-sol-pro", "openai/gpt--sol", "openai/gpt-x6-sol", "openai/gpt-oss-120b", "anthropic/gpt-6-sol"] {
+            assert!(!in_family(sol, id), "{id}");
+        }
+        assert!(in_family("openai/gpt-", "openai/gpt-oss-120b"));
+    }
+
+    #[test]
+    fn workbuddy_without_a_tier_still_gets_the_others() {
+        let models = list(&["openai/gpt-6.1-terra", "openai/gpt-6-luna", "anthropic/claude-opus-5.5"]);
+        let r = resolve(AgentId::Workbuddy, Some(&models), None, None).unwrap();
+        assert_eq!(r.all(), ["openai/gpt-6.1-terra", "openai/gpt-6-luna"]);
+    }
+
+    #[test]
+    fn workbuddy_never_falls_back_to_claude() {
+        let models = list(&["anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "google/gemini-3.5-pro"]);
+        assert!(resolve(AgentId::Workbuddy, Some(&models), None, None).is_none());
+    }
+
+    #[test]
+    fn without_a_model_list_workbuddy_writes_the_known_tiers() {
+        let r = resolve(AgentId::Workbuddy, None, None, None).unwrap();
+        assert_eq!(
+            r.all(),
+            ["openai/gpt-6.2-sol", "openai/gpt-6.3-astra", "openai/gpt-6.1-terra", "openai/gpt-6-luna"]
+        );
+        assert_eq!(resolve(AgentId::Codex, None, None, None).unwrap().main(), "openai/gpt-6-luna");
+    }
+
+    #[test]
+    fn only_workbuddy_changed_its_candidates() {
+        for id in AgentId::ALL {
+            let expected = if id == AgentId::Workbuddy { 2 } else { 1 };
+            assert_eq!(manifest(id).revision, expected, "{id:?}");
+        }
     }
 
     #[test]

@@ -702,6 +702,141 @@ impl Core {
         ready
     }
 
+    /// 候选清单（`manifest.json` 的 `revision`）比上次备配置时新的 Agent。
+    fn outdated(&self) -> Vec<AgentId> {
+        let store = self.store();
+        AgentId::ALL
+            .into_iter()
+            .filter(|id| models::manifest(*id).revision > store.revisions.get(id).copied().unwrap_or(1))
+            .collect()
+    }
+
+    /// 升级后有 Agent 的候选清单换了，要按新清单重备一次配置。
+    pub fn models_outdated(&self) -> bool {
+        !self.outdated().is_empty()
+    }
+
+    /// 升级后候选清单换了：已接入的 Agent 按新清单重备配置，正在走 PonteX 的顺便写进文件。
+    /// 例如 WorkBuddy 第 2 版只放 GPT 各价位：One 以前加的 Claude、Gemini 跟着撤掉，用户自己加的
+    /// 模型不动；用户在 WorkBuddy 里删掉了 PonteX 模型的，也不替他加回去。
+    ///
+    /// `report` 是刚用已连接的 Key 查的，查到了就用它挑最新的型号，没查到用上次存下的列表。
+    /// 没接入的直接记成新版（以后接入就按新清单备）；失败的不记，下次检测再来。返回改了的 Agent。
+    pub fn refresh_models(&self, report: Option<&KeyReport>) -> Vec<AgentId> {
+        let pending = self.outdated();
+        if pending.is_empty() {
+            return Vec::new();
+        }
+        if let Some(report) = report.filter(|r| r.listed) {
+            let _ = self.edit(|store| {
+                store.models = report.models.clone();
+                store.gemini = report.gemini.clone();
+            });
+        }
+        let key = self.stored_key();
+        let mut changed = Vec::new();
+        for id in pending {
+            let done = match &key {
+                Some(key) if self.engine.row_exists(id, PROVIDER_ID) => self.refresh_one(id, key),
+                _ => Ok(false),
+            };
+            match done {
+                Ok(was_changed) => {
+                    let revision = models::manifest(id).revision;
+                    if let Err(error) = self.edit(|store| {
+                        store.revisions.insert(id, revision);
+                    }) {
+                        log::warn!("[PONTEX] 记不下 {} 的候选清单版本: {error}", id.key());
+                    }
+                    if was_changed {
+                        changed.push(id);
+                    }
+                }
+                Err(error) => log::warn!("[PONTEX] 按新候选清单重备 {} 失败，下次再试: {error}", id.key()),
+            }
+        }
+        changed
+    }
+
+    /// 一个 Agent 按现在的候选清单重备那一行；行变了、又正走 PonteX，就写进文件。
+    fn refresh_one(&self, id: AgentId, key: &Secret) -> Result<bool, String> {
+        let store = self.store();
+        let list = (!store.models.is_empty()).then_some(store.models.as_slice());
+        let chosen = store.agent(id).model;
+        let Some(resolved) = models::resolve(id, list, store.gemini.as_deref(), chosen.as_deref()) else {
+            return self.retire_old_models(id, key);
+        };
+        let mut row = templates::build(id, key, &resolved, &store.models);
+        if id == AgentId::Workbuddy {
+            if let Err(error) = drop_taken_models(&mut row.settings) {
+                return match error.as_str() {
+                    "WORKBUDDY_MODELS_TAKEN" => self.retire_taken_workbuddy(),
+                    _ => Err(error),
+                };
+            }
+        }
+        let old = self.engine.row_settings(id, PROVIDER_ID);
+        if old.as_ref() == Some(&row.settings) {
+            return Ok(false);
+        }
+        self.engine.put_row(id, row)?;
+        if live::read(id).is_pontex() && !store.agent(id).no_model {
+            // 写不进文件（比如没装、检测不到）：行也换回去，下次检测重来，不留下「行新文件旧」。
+            if let Err(error) = self.write_pontex(id) {
+                if let Some(old) = old {
+                    let _ = self.engine.put_row(id, templates::row(PROVIDER_ID, templates::DISPLAY, "custom", old));
+                }
+                return Err(error);
+            }
+        }
+        Ok(true)
+    }
+
+    /// 这把 Key 用不了新清单里的任何模型。WorkBuddy：One 以前加的模型照样撤掉（新清单不放的就不该
+    /// 留着），变成「等模型开通」，开通后提示添加，和用这把 Key 新接入时一样。别的 Agent 正走着
+    /// PonteX，撤了就得改回用户原来的配置，不在升级时替用户做：先不动。
+    fn retire_old_models(&self, id: AgentId, key: &Secret) -> Result<bool, String> {
+        if id != AgentId::Workbuddy {
+            return Ok(false);
+        }
+        let chosen = self.store().agent(id).model;
+        if let Some(fallback) = models::resolve(id, None, None, chosen.as_deref()) {
+            // 用户把清单上的型号都占了也不要紧：行里备不上，开通时再备。
+            if let Err(error) = self.stage(id, key, &fallback) {
+                log::info!("[PONTEX] WorkBuddy 暂时备不了新模型: {error}");
+            }
+        }
+        let added = live::read(id).is_pontex();
+        if added {
+            self.engine.workbuddy_remove(PROVIDER_ID)?;
+        }
+        self.edit(|store| {
+            let agent = store.agent_mut(id);
+            agent.no_model = added || agent.wants || agent.no_model;
+            agent.wants = false;
+            agent.error = None;
+        })?;
+        Ok(added)
+    }
+
+    /// 新清单上的型号用户自己在 WorkBuddy 里全加过了：One 以前加的撤掉，旧的那行也删掉（留着
+    /// 的话，以后点「添加」会把旧模型加回来）。和用这把 Key 新接入时一样：再点添加会说「已有同名
+    /// 模型」。Key 只存在这一行里时不删行，免得丢了 Key。
+    fn retire_taken_workbuddy(&self) -> Result<bool, String> {
+        let id = AgentId::Workbuddy;
+        let added = live::read(id).is_pontex();
+        if added {
+            self.engine.workbuddy_remove(PROVIDER_ID)?;
+        }
+        let key_elsewhere = AgentId::ALL
+            .into_iter()
+            .any(|other| other != id && self.engine.row_exists(other, PROVIDER_ID));
+        if key_elsewhere {
+            self.engine.delete_row(id, PROVIDER_ID)?;
+        }
+        Ok(added)
+    }
+
     pub fn switch(&self, id: AgentId, target: Target) -> Outcome {
         match target {
             Target::Pontex => self.finish(id, "applied", self.write_pontex(id)),

@@ -20,6 +20,8 @@
     { "file": "src-tauri/src/live/engine.rs", "why": "写前意图与首写备份的位置",
       "find": "Self::at(crate::config::get_home_dir().join(\".cc-switch\"))", "replace": "Self::at(crate::config::device_dir())" },
     { "file": "src-tauri/src/workbuddy_config.rs", "why": "WorkBuddy 条目归属和原版分开",
-      "find": "pub(crate) const OWNER_FIELD: &str = \"ccSwitchProviderId\";", "replace": "pub(crate) const OWNER_FIELD: &str = if cfg!(test) {\n    \"ccSwitchProviderId\"\n} else {\n    \"pontexOneProviderId\"\n};" }
+      "find": "pub(crate) const OWNER_FIELD: &str = \"ccSwitchProviderId\";", "replace": "pub(crate) const OWNER_FIELD: &str = if cfg!(test) {\n    \"ccSwitchProviderId\"\n} else {\n    \"pontexOneProviderId\"\n};" },
+    { "file": "src-tauri/Cargo.toml", "why": "Windows 自画标题栏（frame.rs）要用的两个 windows-sys 功能",
+      "find": "    \"Win32_UI_HiDpi\",\n    \"Win32_UI_WindowsAndMessaging\",", "replace": "    \"Win32_UI_HiDpi\",\n    \"Win32_UI_Input_KeyboardAndMouse\",\n    \"Win32_System_LibraryLoader\",\n    \"Win32_UI_WindowsAndMessaging\"," }
   ]
 }

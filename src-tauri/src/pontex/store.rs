@@ -19,6 +19,9 @@ pub struct Store {
     /// 最近一次网关返回的模型列表，用来离线显示可选模型。
     pub models: Vec<super::key::ModelInfo>,
     pub gemini: Option<Vec<String>>,
+    /// 各 Agent 已经按哪一版候选清单（`manifest.json` 的 `revision`）备过配置。没有记录的是 1：
+    /// 0.15 及以前都是第 1 版。
+    pub revisions: BTreeMap<AgentId, u32>,
     pub agents: BTreeMap<AgentId, AgentState>,
     pub prefs: Prefs,
     /// 已经替用户打开过一次开机启动。之后开关都听他的。

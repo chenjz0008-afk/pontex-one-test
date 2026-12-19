@@ -26,11 +26,12 @@
     },
     "workbuddy": {
       "protocol": "chat",
+      "revision": 2,
       "roles": {
-        "main": { "prefer": ["openai/gpt-6-luna"], "family": ["openai/gpt-", "anthropic/claude-"] },
-        "extra1": { "prefer": ["anthropic/claude-opus-5.5"], "family": ["anthropic/claude-opus-"], "optional": true },
-        "extra2": { "prefer": ["anthropic/claude-sonnet-5.5", "anthropic/claude-sonnet-5"], "family": ["anthropic/claude-sonnet-"], "optional": true },
-        "extra3": { "prefer": ["google/gemini-3.5-pro", "google/gemini-3.5-flash"], "family": ["google/gemini-"], "optional": true }
+        "main": { "prefer": [], "default": "openai/gpt-6.2-sol", "family": ["openai/gpt-*-sol", "openai/gpt-*-terra", "openai/gpt-*-astra", "openai/gpt-*-luna"] },
+        "extra1": { "prefer": [], "default": "openai/gpt-6.3-astra", "family": ["openai/gpt-*-astra"], "optional": true },
+        "extra2": { "prefer": [], "default": "openai/gpt-6.1-terra", "family": ["openai/gpt-*-terra"], "optional": true },
+        "extra3": { "prefer": [], "default": "openai/gpt-6-luna", "family": ["openai/gpt-*-luna"], "optional": true }
       }
     }
   }

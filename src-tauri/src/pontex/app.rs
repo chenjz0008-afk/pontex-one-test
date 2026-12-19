@@ -50,6 +50,8 @@ pub struct Runtime {
     last_detect: Mutex<Option<Instant>>,
     last_update_check: Mutex<Option<Instant>>,
     last_model_check: Mutex<Option<Instant>>,
+    /// 这次运行已经为新的候选清单查过一次模型列表（见 `list_for_new_manifest`）。
+    manifest_listed: AtomicBool,
     jobs: Jobs,
     /// 本机媒体 MCP；端口一个都占不到时没有。
     media: OnceLock<Arc<Media>>,
@@ -168,8 +170,17 @@ async fn refresh_with(app: &AppHandle, core: &Arc<Core>, force: &[AgentId]) {
     }
     // 联网放在锁外面：查模型的时候不挡切换。
     let models = check_models(app, core).await;
+    let fresh = list_for_new_manifest(app, core).await;
     {
         let _guard = core.op.lock().await;
+        // 放在检测之后：要先知道 Agent 装没装，才写得了它的文件。
+        if core.models_outdated() {
+            let worker = core.clone();
+            let changed = blocking(move || worker.refresh_models(fresh.as_ref())).await.unwrap_or_default();
+            if !changed.is_empty() {
+                log::info!("[PONTEX] 按新的候选模型重备了配置：{changed:?}");
+            }
+        }
         if let Some(report) = models {
             let worker = core.clone();
             let ready = blocking(move || worker.models_arrived(&report)).await.unwrap_or_default();
@@ -194,6 +205,16 @@ async fn check_models(app: &AppHandle, core: &Arc<Core>) -> Option<KeyReport> {
             return None;
         }
         *last = Some(Instant::now());
+    }
+    let key = core.stored_key()?;
+    Some(key::check(&key).await)
+}
+
+/// 升级后候选清单换了：用已连接的 Key 查一次最新的模型列表，好按新清单挑到最新的型号。
+/// 每次运行只查一次；没查到就用上次存下的列表。
+async fn list_for_new_manifest(app: &AppHandle, core: &Arc<Core>) -> Option<KeyReport> {
+    if !core.models_outdated() || app.state::<Runtime>().manifest_listed.swap(true, Ordering::SeqCst) {
+        return None;
     }
     let key = core.stored_key()?;
     Some(key::check(&key).await)
@@ -1331,6 +1352,7 @@ pub fn run() {
                 last_detect: Mutex::default(),
                 last_update_check: Mutex::default(),
                 last_model_check: Mutex::default(),
+                manifest_listed: AtomicBool::new(false),
                 jobs: Jobs::default(),
                 media: OnceLock::new(),
             };
