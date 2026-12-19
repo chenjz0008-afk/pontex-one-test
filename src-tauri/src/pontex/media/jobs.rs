@@ -267,6 +267,12 @@ impl Jobs {
     }
 
     /// 最近的几条，新的在前。
+    /// 有一小时内开始、还在生成的。再早的多半卡住了，不让它一直挡着更新（重启后生成照样接着查）。
+    pub fn running(&self) -> bool {
+        let since = chrono::Utc::now().timestamp() - 3600;
+        self.locked().iter().any(|g| g.status == Status::Running && g.created_at >= since)
+    }
+
     pub fn recent(&self, count: usize) -> Vec<Generation> {
         self.locked().iter().rev().take(count).cloned().collect()
     }

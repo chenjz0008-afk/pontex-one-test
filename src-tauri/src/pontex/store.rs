@@ -30,6 +30,8 @@ pub struct Store {
     pub install_id: Option<String>,
     /// 上次启动后正常跑满了一分钟。没跑满（比如一启动就崩）就马上查更新，等修复版。
     pub ran_ok: bool,
+    /// 已经在后台安静地装过哪个版本（见 `update::can_install_quietly`）。没装上的同一个版本不再安静地试，改成弹窗问。
+    pub quiet_update: Option<String>,
     pub media: MediaState,
 }
 
@@ -123,7 +125,7 @@ pub struct Prefs {
     pub launched_once: bool,
     /// 看过「已读入各 Agent 里现有的 MCP」。
     pub toolbox_notice_seen: bool,
-    /// 自动下载 PonteX One 的新版本（macOS 退出时自动装好）。
+    /// 自动更新 PonteX One：后台下好；One 收在菜单栏 / 托盘里时安静地装上，macOS 退出时也会装好。
     pub auto_update: bool,
     /// 上次弹出「有新版本」窗口：哪个版本、什么时候。每个版本弹一次，点「稍后」一天后再弹。
     pub update_prompted: Option<(String, i64)>,

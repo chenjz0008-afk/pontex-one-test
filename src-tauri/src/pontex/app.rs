@@ -52,6 +52,8 @@ pub struct Runtime {
     last_model_check: Mutex<Option<Instant>>,
     /// 这次运行已经为新的候选清单查过一次模型列表（见 `list_for_new_manifest`）。
     manifest_listed: AtomicBool,
+    /// 主窗口从什么时候起一直收着（后台安静更新用）。
+    hidden_since: Mutex<Option<Instant>>,
     jobs: Jobs,
     /// 本机媒体 MCP；端口一个都占不到时没有。
     media: OnceLock<Arc<Media>>,
@@ -601,15 +603,17 @@ async fn self_update(app: &AppHandle, core: &Arc<Core>, manual: bool) -> update:
     // 端到端测试：下好就装，验证「装上、重开」整条路。
     if update::e2e().is_some() && matches!(status.view, update::View::Ready { .. }) && std::env::var_os("PONTEX_UPDATE_E2E_INSTALL").is_some() {
         let runtime = app.state::<Runtime>();
-        if let Err(error) = restart_to_update(app, &runtime).await {
+        if let Err(error) = restart_to_update(app, &runtime, false).await {
             log::error!("[PONTEX] e2e 更新安装失败: {error}");
         }
     }
     // 准备好了：把主窗口叫出来，弹「有新版本」窗口。每个版本一次，点了「稍后」一天后再弹。
+    // 主窗口收着、会在后台安静地装的，不把窗口叫出来打扰（见 `quiet_update`）。
     if let update::View::Ready { version, .. } = &status.view {
         let prefs = core.prefs();
         let now = chrono::Utc::now().timestamp();
-        if update::should_prompt(version, prefs.update_prompted.as_ref(), now) {
+        let quiet = prefs.auto_update && core.quiet_update().as_deref() != Some(version.as_str()) && !main_visible(app);
+        if !quiet && update::should_prompt(version, prefs.update_prompted.as_ref(), now) {
             let _ = core.set_prefs(Prefs { update_prompted: Some((version.clone(), now)), ..prefs });
             show_main(app);
             let _ = app.emit(EVENT_UPDATE, version);
@@ -628,21 +632,73 @@ async fn px_update_check(app: AppHandle, runtime: State<'_, Runtime>) -> Result<
 /// 重启更新。正在装 Agent、正在切换时先不装。
 #[tauri::command]
 async fn px_update_install(app: AppHandle, runtime: State<'_, Runtime>) -> Result<(), String> {
-    restart_to_update(&app, &runtime).await
+    restart_to_update(&app, &runtime, false).await
 }
 
-pub async fn restart_to_update(app: &AppHandle, runtime: &Runtime) -> Result<(), String> {
+/// `quiet`：后台安静地装，装好后只留在菜单栏 / 托盘里。
+pub async fn restart_to_update(app: &AppHandle, runtime: &Runtime, quiet: bool) -> Result<(), String> {
     let core = runtime.core()?;
     if runtime.jobs.running.load(Ordering::SeqCst) {
         return Err("UPDATE_BUSY_INSTALLING".into());
     }
     let _guard = core.op.try_lock().map_err(|_| "UPDATE_BUSY_SWITCHING".to_string())?;
     upstream::settle();
-    let result = blocking(update::install).await?;
+    let result = blocking(move || update::install(quiet)).await?;
     publish(app);
     result?;
-    // macOS：新的 .app 已经换好，重开就是新版。Windows 走不到这里（安装程序接手、本进程已退出）。
+    if cfg!(windows) {
+        // 安装监工已经接手，装完由它重开：马上退出，不占着单实例。
+        app.cleanup_before_exit();
+        std::process::exit(0);
+    }
+    // macOS：新的 .app 已经换好，重开就是新版。重开的进程继承环境变量。
+    if quiet {
+        std::env::set_var(update::RELAUNCH_HIDDEN, "1");
+    }
     app.restart();
+}
+
+fn main_visible(app: &AppHandle) -> bool {
+    app.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(false)
+}
+
+/// 后台安静更新：「自动更新」开着、下好了、主窗口收着够久、手上没有活儿，就装上，装好后照样留在后台。
+/// 同一个版本只试一次：没装上（下次启动还是旧版）就改回弹窗问。
+async fn quiet_update(app: &AppHandle, core: &Arc<Core>) {
+    let runtime = app.state::<Runtime>();
+    let hidden_for = {
+        let mut since = runtime.hidden_since.lock().unwrap_or_else(|e| e.into_inner());
+        if main_visible(app) {
+            *since = None;
+            None
+        } else {
+            Some(since.get_or_insert_with(Instant::now).elapsed())
+        }
+    };
+    let Some(version) = update::ready_version() else { return };
+    if !core.prefs().auto_update {
+        return;
+    }
+    let busy = runtime.jobs.running.load(Ordering::SeqCst)
+        || core.op.try_lock().is_err()
+        || runtime.media.get().is_some_and(|media| media.busy());
+    let tried = core.quiet_update();
+    if !update::can_install_quietly(&version, tried.as_deref(), hidden_for, busy, update::quiet_after()) {
+        return;
+    }
+    // 先记下：万一装到一半出事，下次启动不会再安静地试同一个版本。
+    if let Err(error) = core.set_quiet_update(Some(version.clone())) {
+        log::warn!("[PONTEX] 记不下安静更新，这次不装: {error}");
+        return;
+    }
+    log::info!("[PONTEX] 主窗口收在后台，安静地装上 {version}");
+    if let Err(error) = restart_to_update(app, &runtime, true).await {
+        log::warn!("[PONTEX] 安静更新没装上: {error}");
+        // 只是这会儿忙：不算试过，等会儿再来。
+        if error.starts_with("UPDATE_BUSY") {
+            let _ = core.set_quiet_update(tried);
+        }
+    }
 }
 
 // ---------- AI 工具箱 ----------
@@ -1260,6 +1316,19 @@ fn run_core(app: &AppHandle, core: Arc<Core>) {
             tokio::time::sleep(update::INTERVAL).await;
         }
     });
+    if update::supported() {
+        let (quiet_app, quiet_core) = (app.clone(), core.clone());
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(update::quiet_tick()).await;
+                quiet_update(&quiet_app, &quiet_core).await;
+            }
+        });
+        std::thread::spawn(|| {
+            update::report_last_install();
+            update::sweep_aside();
+        });
+    }
     // 终端里的 PATH 在后台重读一遍：用户改了 .zshrc、新装了 nvm，就再核对一次。
     let (shell_app, shell_core) = (app.clone(), core.clone());
     tauri::async_runtime::spawn(async move {
@@ -1300,6 +1369,10 @@ fn start_core() -> Result<Arc<Core>, StartupError> {
 }
 
 pub fn run() {
+    // Windows 更新：让开的旧程序当安装监工（见 `update::supervise`），不起界面、不占单实例。
+    if std::env::args().nth(1).as_deref() == Some(update::INSTALL_ARG) {
+        std::process::exit(update::supervise());
+    }
     // Agent 把 One 当作媒体 MCP 启动：只做转发，不起界面、不占单实例。
     if std::env::args().any(|arg| arg == media::bridge::ARG) {
         std::process::exit(media::bridge::run());
@@ -1353,6 +1426,7 @@ pub fn run() {
                 last_update_check: Mutex::default(),
                 last_model_check: Mutex::default(),
                 manifest_listed: AtomicBool::new(false),
+                hidden_since: Mutex::new(None),
                 jobs: Jobs::default(),
                 media: OnceLock::new(),
             };
@@ -1391,7 +1465,12 @@ pub fn run() {
                 paint_window(&handle, &core.prefs());
             }
             publish(&handle);
-            let hidden = std::env::args().any(|a| a == autostart::HIDDEN);
+            // 开机自启、媒体 MCP 在后台唤起、后台安静更新后的重开：都只留在菜单栏 / 托盘里。
+            let relaunched = update::take_relaunch_hidden();
+            if relaunched {
+                log::info!("[PONTEX] 安静更新后重开，只留在菜单栏 / 托盘里");
+            }
+            let hidden = relaunched || std::env::args().any(|a| a == autostart::HIDDEN);
             if hidden {
                 // 开机自启只留菜单栏图标，Dock 里不出现。
                 #[cfg(target_os = "macos")]

@@ -147,7 +147,7 @@ fn on_menu(app: &AppHandle, id: &str) {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 let runtime = app.state::<Runtime>();
-                if let Err(error) = super::app::restart_to_update(&app, &runtime).await {
+                if let Err(error) = super::app::restart_to_update(&app, &runtime, false).await {
                     log::warn!("[PONTEX] 从菜单栏更新失败: {error}");
                     super::app::show_main(&app);
                 }

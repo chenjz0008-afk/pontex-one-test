@@ -198,6 +198,15 @@ impl Core {
         self.edit(|store| change(&mut store.media))
     }
 
+    /// 已经在后台安静地装过的版本。
+    pub fn quiet_update(&self) -> Option<String> {
+        self.locked().quiet_update.clone()
+    }
+
+    pub fn set_quiet_update(&self, version: Option<String>) -> Result<(), String> {
+        self.edit(|store| store.quiet_update = version)
+    }
+
     pub fn set_prefs(&self, prefs: Prefs) -> Result<(), String> {
         self.edit(|store| store.prefs = prefs)
     }

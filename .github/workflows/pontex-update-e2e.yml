@@ -1,5 +1,6 @@
 name: PonteX One self-update e2e
 # 在真机上走一遍自动更新：装旧版 → 本机起一个更新清单 → 旧版自己发现、下载、核对签名、装上、重开 → 确认变成新版。
+# Windows 走两遍（tools/e2e-update-windows.ps1）：点了「立即更新」的，和收在托盘里后台安静更新的；都开着媒体 MCP 桥接进程，要求它不断。
 # 用一把当场生成、用完就扔的密钥（正式私钥从不进 CI）；清单只能指到 127.0.0.1，而且只有带 PONTEX_UPDATE_E2E 编出来的包才认。
 # macOS 那台顺带验证 dmgbuild 打出来的 DMG 通过检查。
 #   推 pontex-update-e2e-* 标签或手动触发；结果在每台机器的 update-e2e-<系统> 产物里。
@@ -39,6 +40,7 @@ jobs:
         run: |
           node tools/pontex.mjs build --target aarch64-apple-darwin --bundles app 2>&1 | tail -20
           ditto "src-tauri/target/aarch64-apple-darwin/release/bundle/macos/PonteX One.app" "/Applications/PonteX One.app"
+          ditto "src-tauri/target/aarch64-apple-darwin/release/bundle/macos/PonteX One.app" "$RUNNER_TEMP/old/PonteX One.app"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "/Applications/PonteX One.app/Contents/Info.plist" | tee -a out/report.txt
       - name: Build the new version (DMG through dmgbuild + update package)
         run: |
@@ -49,22 +51,20 @@ jobs:
           cp "$b"/dmg/*.dmg out/
           node_modules/.bin/tauri signer sign -f "$RUNNER_TEMP/e2e.key" -p e2e srv/new.app.tar.gz
           node tools/e2e-update.mjs manifest srv "$NEW" darwin-aarch64 new.app.tar.gz
-      - name: Old version finds, downloads, verifies, installs and relaunches
+      - name: Serve the update manifest
         run: |
           (cd srv && python3 -m http.server 8765 >/dev/null 2>&1 &)
           sleep 2
-          PONTEX_UPDATE_ENDPOINT=http://127.0.0.1:8765/stable.json PONTEX_UPDATE_E2E_INSTALL=1 \
-            "/Applications/PonteX One.app/Contents/MacOS/pontex-one" > out/old.log 2>&1 &
-          for i in $(seq 1 120); do
-            v=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "/Applications/PonteX One.app/Contents/Info.plist" 2>/dev/null)
-            if [ "$v" = "$NEW" ] && pgrep -f "PonteX One.app/Contents/MacOS/pontex-one" >/dev/null; then echo "updated to $v and running after ${i}s" | tee -a out/report.txt; break; fi
-            sleep 2
-          done
-          sleep 5
-          screencapture -x out/after-update.png || true
-          cp ~/.pontex-one/logs/*.log out/ 2>/dev/null || true
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '/Applications/PonteX One.app/Contents/Info.plist')" = "$NEW"
-          pgrep -f "PonteX One.app/Contents/MacOS/pontex-one"
+      - name: Update by clicking (media MCP bridge kept running)
+        run: bash tools/e2e-update-macos.sh click
+      - name: Back to the old version
+        run: |
+          pkill -f "MacOS/pontex-one" || true
+          sleep 2
+          rm -rf "/Applications/PonteX One.app" ~/.pontex-one/logs
+          ditto "$RUNNER_TEMP/old/PonteX One.app" "/Applications/PonteX One.app"
+      - name: Update quietly in the background (media MCP bridge kept running)
+        run: bash tools/e2e-update-macos.sh quiet
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: update-e2e-macOS, path: out/* }
@@ -106,29 +106,29 @@ jobs:
           cp src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*"_${NEW}_"*zh-CN.msi srv/new.msi
           node_modules/.bin/tauri signer sign -f "$RUNNER_TEMP/e2e.key" -p e2e srv/new.msi
           node tools/e2e-update.mjs manifest srv "$NEW" windows-x86_64 new.msi
-      - name: Old version finds, downloads, verifies, installs and relaunches
+      - name: Serve the update manifest
         shell: pwsh
         run: |
           Start-Process python -ArgumentList '-m', 'http.server', '8765', '--directory', 'srv' -WindowStyle Hidden
           Start-Sleep 2
-          $exe = Join-Path $env:LOCALAPPDATA 'Programs\PonteX One\pontex-one.exe'
-          "old exe: $exe $(Test-Path $exe)" | Tee-Object -FilePath out/report.txt -Append
-          $env:PONTEX_UPDATE_ENDPOINT = 'http://127.0.0.1:8765/stable.json'
-          $env:PONTEX_UPDATE_E2E_INSTALL = '1'
-          Start-Process $exe
-          # 正在跑的版本：软件每次启动都在日志里写「PonteX One <版本> · …」（exe 自己的版本号是上游引擎的，不能用）
-          $log = Join-Path $env:USERPROFILE '.pontex-one\logs\pontex-one.log'
-          function Ver { if (Test-Path $log) { $m = Select-String -Path $log -Pattern 'PonteX One (\d+\.\d+\.\d+) ·' | Select-Object -Last 1; if ($m) { $m.Matches[0].Groups[1].Value } } }
-          $ok = $false
-          for ($i = 0; $i -lt 120; $i++) {
-            $v = Ver
-            if ("$v" -like "$($env:NEW)*" -and (Get-Process pontex-one -ErrorAction SilentlyContinue)) { "updated to $v and running after $($i*2)s" | Tee-Object -FilePath out/report.txt -Append; $ok = $true; break }
-            Start-Sleep 2
-          }
-          Start-Sleep 5
-          Copy-Item "$env:USERPROFILE\.pontex-one\logs\*.log" out\ -ErrorAction SilentlyContinue
-          "final version: $(Ver)" | Tee-Object -FilePath out/report.txt -Append
-          if (-not $ok) { exit 1 }
+      # 用户点「立即更新」：带进度条装，装好打开窗口；Agent 里的媒体 MCP 桥接进程不能被结束。
+      - name: Update by clicking (media MCP bridge kept running)
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/e2e-update-windows.ps1 -Mode click
+      - name: Back to the old version
+        shell: pwsh
+        run: |
+          Get-Process pontex-one -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
+          $p = Start-Process msiexec -ArgumentList "/x `"$PWD\srv\new.msi`" /qn /norestart /l*v out\uninstall-new.log" -Wait -PassThru
+          "uninstall new exit $($p.ExitCode)" | Tee-Object -FilePath out/report.txt -Append
+          Remove-Item "$env:USERPROFILE\.pontex-one\logs\*" -Force -ErrorAction SilentlyContinue
+          $p = Start-Process msiexec -ArgumentList "/i `"$PWD\out\old.msi`" /qn /norestart /l*v out\old-install-2.log" -Wait -PassThru
+          "reinstall old exit $($p.ExitCode)" | Tee-Object -FilePath out/report.txt -Append
+      # 收在托盘里、不点任何东西：后台安静地装好，仍收在托盘里；桥接进程照样不断。
+      - name: Update quietly in the background (media MCP bridge kept running)
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/e2e-update-windows.ps1 -Mode quiet
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: update-e2e-Windows, path: out/* }

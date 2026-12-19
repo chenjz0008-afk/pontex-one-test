@@ -81,6 +81,28 @@ fn host_of(origin: &str) -> &str {
     origin.split_once("://").map_or("", |(_, rest)| rest.split('/').next().unwrap_or_default())
 }
 
+/// 正在处理的工具调用（后台安静更新要等它们做完，见 `Media::busy`）。
+static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn calls_in_flight() -> bool {
+    CALLS.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
+struct InFlight;
+
+impl InFlight {
+    fn new() -> Self {
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        CALLS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 async fn reply(media: &Arc<Media>, message: Value) -> Option<Value> {
     let id = message.get("id")?.clone();
     let method = message["method"].as_str()?;
@@ -88,6 +110,7 @@ async fn reply(media: &Arc<Media>, message: Value) -> Option<Value> {
     if method != "tools/call" {
         return Some(local(id, method, params));
     }
+    let _in_flight = InFlight::new();
     Some(match tools::call(media, params).await {
         Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
         Err(message) => error(id, -32602, &message),

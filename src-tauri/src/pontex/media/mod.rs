@@ -102,9 +102,16 @@ impl Media {
         Some(media)
     }
 
+    /// 有工具调用在处理、或有还在生成的：这时不在后台重启 One 装更新。
+    pub fn busy(&self) -> bool {
+        server::calls_in_flight() || self.jobs.running()
+    }
+
     /// 把 MCP 配进 Agent。调用方先拿 `core.op` 锁（和切换写同一批文件）。
     pub fn configure(&self) {
         let Ok(exe) = std::env::current_exe() else { return };
+        // Windows 更新时让开的旧程序：配原位置上的。
+        let exe = super::update::original(&exe);
         // 从安装盘里直接打开、或被系统隔离运行：这个路径下次就没了，装好之后再配（同开机启动）。
         if !autostart::lasting(&exe) {
             return;

@@ -142,7 +142,8 @@ fn endpoint() -> Option<(u16, String)> {
 /// 在后台打开 One：不弹窗口，和 Agent 脱离，Agent 退出时不会把它一起关掉。
 fn launch() {
     let Ok(exe) = std::env::current_exe() else { return };
-    let mut command = Command::new(exe);
+    // Windows 更新时这个桥接进程的程序被改名让开了：打开原位置上的新版。
+    let mut command = Command::new(super::super::update::original(&exe));
     command.arg(autostart::HIDDEN).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);

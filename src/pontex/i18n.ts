@@ -374,7 +374,7 @@ const zh = {
   updateRestart: "重启更新",
   updateView: "查看更新内容",
   autoUpdate: "自动更新",
-  autoUpdateHint: "有新版本时在后台下好，准备好后提醒您",
+  autoUpdateHint: "有新版本时在后台下好；One 收在后台时自动装上，不打扰您",
   updateRequired: (v: string) => `需要更新到 ${v} 以上才能继续正常使用。`,
   // 外观
   appearanceSection: "外观与语言",
@@ -883,7 +883,7 @@ const en: Dict = {
   updateRestart: "Restart to update",
   updateView: "What's new",
   autoUpdate: "Automatic updates",
-  autoUpdateHint: "Downloads new versions in the background and tells you when they're ready",
+  autoUpdateHint: "Downloads new versions in the background and installs them while One is tucked away",
   updateRequired: (v) => `Please update to ${v} or later to keep things working.`,
   appearanceSection: "Appearance & language",
   appearance: "Appearance",
