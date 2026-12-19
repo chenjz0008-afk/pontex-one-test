@@ -34,6 +34,31 @@ function Ping-Bridge($p, $id) {
   if ($line.Wait(10000)) { $line.Result } else { $null }
 }
 function App { Get-Process pontex-one -ErrorAction SilentlyContinue | Where-Object Id -ne $bridge.Id }
+# 看得见的顶层窗口的标题。不能用 MainWindowHandle：单实例插件有一个「技术上可见」的透明 0×0 窗口
+# （com.ponte-x.one-siw，用户看不到），MainWindowHandle 会把它当成主窗口。主窗口标题是「PonteX One 经纬即连」。
+Add-Type @"
+using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+public static class PxWin {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  public static string[] Visible(uint pid) {
+    var found = new List<string>();
+    EnumProc each = (h, l) => {
+      uint p; GetWindowThreadProcessId(h, out p);
+      if (p == pid && IsWindowVisible(h)) { var t = new StringBuilder(256); GetWindowText(h, t, 256); found.Add(t.ToString()); }
+      return true;
+    };
+    EnumWindows(each, IntPtr.Zero);
+    GC.KeepAlive(each);
+    return found.ToArray();
+  }
+}
+"@
+function Windows($procs) { @($procs | ForEach-Object { [PxWin]::Visible([uint32]$_.Id) } | Where-Object { $_ }) }
+function MainShown($procs) { [bool](Windows $procs | Where-Object { $_ -like 'PonteX One*' }) }
 
 Say "exe there: $(Test-Path $exe); moved-aside before start: [$(Aside)]"
 $bridge = Start-Bridge
@@ -50,6 +75,12 @@ if ($Mode -eq 'click') {
   Start-Process $exe -ArgumentList '--hidden'
 }
 
+# 对照：还没更新时的旧版。安静模式下它以 --hidden 打开，主窗口应该看不见。
+Start-Sleep 4
+$oldApp = App
+$oldShown = MainShown $oldApp
+Say "old app visible windows: [$((Windows $oldApp) -join ' | ')]; main window shown: $oldShown"
+
 $ok = $false
 for ($i = 0; $i -lt 150; $i++) {
   $v = Ver
@@ -58,7 +89,8 @@ for ($i = 0; $i -lt 150; $i++) {
 }
 Start-Sleep 8
 $app = App
-Say "app: $(($app | ForEach-Object { "pid $($_.Id) window $($_.MainWindowHandle)" }) -join '; ')"
+$shown = MainShown $app
+Say "app: pid $(($app | ForEach-Object Id) -join ',') visible windows: [$((Windows $app) -join ' | ')]; main window shown: $shown"
 $alive = -not $bridge.HasExited
 $after = if ($alive) { Ping-Bridge $bridge 2 } else { $null }
 Say "bridge after: alive=$alive reply=$after"
@@ -83,7 +115,11 @@ if ($code -ne '0') { Say "FAIL: msiexec exit code '$code' (want 0)"; $failed = $
 if ($rbf -gt 0) { Say 'FAIL: a file was in use during the install'; $failed = $true }
 if ($Mode -eq 'quiet') {
   if (-not $quiet) { Say 'FAIL: no quiet install in the log'; $failed = $true }
-  if ($app | Where-Object { $_.MainWindowHandle -ne 0 }) { Say 'FAIL: a window opened after the quiet update'; $failed = $true }
+  if ($oldShown) { Say 'FAIL: the old version started with --hidden showed its window'; $failed = $true }
+  if ($shown) { Say 'FAIL: the main window opened after the quiet update'; $failed = $true }
+} else {
+  # 正对照：点了更新的，重开后主窗口要看得见（证明上面的检测确实看得到窗口）。
+  if (-not $shown) { Say 'FAIL: the main window is not shown after updating by clicking'; $failed = $true }
 }
 $bridge.StandardInput.Close()
 if ($failed) { exit 1 }
