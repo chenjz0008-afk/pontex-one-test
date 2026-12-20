@@ -41,7 +41,8 @@ export function useInstaller(snapshot: Snapshot, t: T) {
     familiar && !agents.some((a) => a.app_installable) ? void api.install(agents.map((a) => a.id)) : setAsking(agents);
   return {
     progress: all,
-    missing: snapshot.agents.filter((a) => a.installable && !active(all[a.id])),
+    // 还在检查的（第一次打开）不算：不知道装没装，不能先叫人「安装全部」。
+    missing: snapshot.agents.filter((a) => a.installable && a.install.state !== "checking" && !active(all[a.id])),
     install,
     dialog: asking && <InstallDialog agents={asking} connected={snapshot.connected} t={t} onClose={() => setAsking(null)} />,
   };

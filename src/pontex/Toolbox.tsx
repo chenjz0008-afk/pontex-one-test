@@ -13,7 +13,11 @@ import githubLogo from "@/icons/extracted/github.svg";
 import playwrightLogo from "@/assets/brand/playwright-logo.svg";
 
 type Tab = "skills" | "mcp";
-type Health = { state: McpHealth | "checking"; why?: McpWhy | null };
+/** `again`：显示的是上次的结果，正在重新检查。 */
+type Health = { state: McpHealth | "checking"; why?: McpWhy | null; again?: boolean };
+/** 记到本机的只有查完了的结果（编号 → 能用 / 要登录 / 连不上）。 */
+const settled = (all: Record<string, Health>) =>
+  Object.fromEntries(Object.entries(all).filter(([, v]) => v.state !== "checking").map(([id, v]) => [id, { state: v.state, why: v.why ?? null }]));
 
 /** One 内置的媒体 MCP（后端 `media::MCP_ID`）：地址和凭据由 One 维护，只能按 Agent 开关。 */
 const BUILTIN_MCP = "pontex";
@@ -23,8 +27,11 @@ const ABILITIES = ["image", "video", "transcription", "speech", "music"];
 const CAN_KEY = "px.media.can";
 type Abilities = { key: string; can: Record<string, boolean> };
 
-/** 上次的结果：再打开工具箱时先显示它，后台再刷新，不出现「正在检查」。 */
+/** 上次的结果：再打开工具箱时先显示它，后台再刷新，不出现「正在检查」。
+ *  软件刚打开时内存里还没有：先拿后端记下的上一份（`api.toolboxCached`），一样先显示、后台换新。 */
 let last: Data | null = null;
+/** 各 MCP 上次检查的结果（只有编号和结果，不含配置）：打开 MCP 页先显示它，同时重新检查。 */
+const HEALTH_KEY = "px.mcp.health";
 const OPEN_KEY = "px-open-groups";
 function readOpen(): Set<string> {
   return new Set(load<string[]>(OPEN_KEY, []));
@@ -85,13 +92,22 @@ export function Toolbox({
   const [data, setData] = useState<Data | null>(last);
   const [expanded, setExpanded] = useState<Set<string>>(readOpen);
   const [failed, setFailed] = useState<string | null>(null);
-  const [health, setHealth] = useState<Record<string, Health>>({});
+  const [health, setHealth] = useState<Record<string, Health>>(() => load<Record<string, Health>>(HEALTH_KEY, {}));
+  // 这次打开软件以来检查过的 MCP：上次的结果只是先摆着，每个都要重新查一次。
+  const checked = useRef<Set<string>>(new Set());
   const [busy, setBusy] = useState<string | null>(null);
   const [broken, setBroken] = useState<Record<string, AgentId>>({});
   const [open, setOpen] = useState<string | null>(null);
   const [fresh, setFresh] = useState<string[]>([]);
   const [editing, setEditing] = useState<ToolMcp | "new" | null>(null);
-  const [query, setQuery] = useState("");
+  // 输入框里的字（typed）和拿来搜的字（query）分开：用拼音输入法打字时，选字之前框里是一串字母，
+  // 不拿它去搜（不然列表会一闪「没有找到 shipin」），选好字再搜。
+  const [typed, setTyped] = useState("");
+  const [query, setQueryOnly] = useState("");
+  const setQuery = useCallback((value: string) => {
+    setTyped(value);
+    setQueryOnly(value);
+  }, []);
   const [sort, setSort] = useState<Sort>(() => {
     const saved = load<string>(SORT_KEY, "category");
     return SORTS.includes(saved as Sort) ? (saved as Sort) : "category";
@@ -107,11 +123,23 @@ export function Toolbox({
   const toast = useToast();
   const label = useCallback((id: AgentId) => snapshot.agents.find((a) => a.id === id)?.label ?? id, [snapshot.agents]);
 
+  // 开关是「先变、后台再改」：改的时候正在读的那份列表是改之前的，拿回来会把开关又变回去。
+  // 所以读的时候记下改过几次；读回来发现中间改过，或者还有没改完的，就不用这份，等都改完了再读一次。
+  const edits = useRef(0);
+  const pending = useRef(0);
+  const stale = useRef(false);
   const pull = useCallback(
-    () =>
-      api
+    (): Promise<Data | null> => {
+      const at = edits.current;
+      return api
         .toolbox()
         .then((next) => {
+          if (edits.current !== at || pending.current > 0) {
+            // 还有没改完的：等改完再读（见 optimistic）；都改完了：马上再读一次，不然列表就停在旧的那份上。
+            if (pending.current > 0) stale.current = true;
+            else void pullRef.current();
+            return null;
+          }
           setData(next);
           setFailed(null);
           setCurrent(true);
@@ -120,10 +148,40 @@ export function Toolbox({
         .catch((cause) => {
           setFailed(reason(t, String(cause)));
           return null;
-        }),
+        });
+    },
     [t],
   );
-  useEffect(() => void pull(), [pull]);
+  const pullRef = useRef(pull);
+  pullRef.current = pull;
+  /** 一次「先变、后台再改」：改完（成功或失败）后，中间丢掉过的列表再读一次。 */
+  const optimistic = useCallback(
+    async <R,>(work: () => Promise<R>): Promise<R> => {
+      edits.current += 1;
+      pending.current += 1;
+      try {
+        return await work();
+      } finally {
+        pending.current -= 1;
+        if (pending.current === 0 && stale.current) {
+          stale.current = false;
+          void pull();
+        }
+      }
+    },
+    [pull],
+  );
+  useEffect(() => {
+    let fresh = false;
+    if (!last)
+      void api
+        .toolboxCached()
+        .then((saved) => !fresh && saved && setData((now) => now ?? saved))
+        .catch(() => undefined);
+    void pull().then(() => {
+      fresh = true;
+    });
+  }, [pull]);
   // 这把 Key 能做哪几类：打开时查一次，回到窗口时再查（管理员可能刚在控制台开通）。
   useEffect(() => {
     const look = () =>
@@ -272,7 +330,7 @@ export function Toolbox({
     const key = `group:${group.id}:${agent}`;
     const slow = setTimeout(() => setBusy(key), 300);
     try {
-      await api.collectionToggle(group.id, agent, enabled);
+      await optimistic(() => api.collectionToggle(group.id, agent, enabled));
       toast({
         text: t.collectionToggled(label(agent), enabled, group.title),
         sub: kept.length ? t.stillOnWith(kept.map(nameOfMember), keptBy(kept[0])!.title) : undefined,
@@ -289,17 +347,33 @@ export function Toolbox({
   }
 
   // MCP 页打开时自己检查一遍能不能连上，不用点。
-  const check = useCallback((ids: string[]) => {
+  // 打开时的例行检查：查过的照旧显示上次的结果，点外加一圈「正在重新检查」；没查过的才是灰点「正在检查」。
+  // `forget`：刚改了配置、或者您点了「重新检查」，上次的结果不算数了，直接显示「正在检查」。
+  const check = useCallback((ids: string[], forget = false) => {
     if (!ids.length) return;
-    setHealth((h) => ({ ...h, ...Object.fromEntries(ids.map((id) => [id, { state: "checking" as const }])) }));
+    ids.forEach((id) => checked.current.add(id));
+    setHealth((h) => ({ ...h, ...Object.fromEntries(ids.map((id) => [id, !forget && h[id] && h[id].state !== "checking" ? { ...h[id], again: true } : { state: "checking" as const }])) }));
     void api
       .mcpCheck(ids)
-      .then((rows) => setHealth((h) => ({ ...h, ...Object.fromEntries(rows.map(([id, state, why]) => [id, { state, why }])) })))
+      .then((rows) =>
+        setHealth((h) => {
+          const next = { ...h, ...Object.fromEntries(rows.map(([id, state, why]) => [id, { state, why }])) };
+          save(HEALTH_KEY, settled(next));
+          return next;
+        }),
+      )
       .catch(() => setHealth((h) => ({ ...h, ...Object.fromEntries(ids.map((id) => [id, { state: "failed" as const }])) })));
   }, []);
   const mcpIds = useMemo(() => data?.mcps.map((m) => m.id).join("\n") ?? "", [data]);
+  // 删掉的 MCP：记下的结果也不要了。
   useEffect(() => {
-    if (tab === "mcp" && mcpIds) check(mcpIds.split("\n").filter((id) => !health[id]));
+    if (!mcpIds) return;
+    const keep = new Set(mcpIds.split("\n"));
+    const saved = load<Record<string, Health>>(HEALTH_KEY, {});
+    if (Object.keys(saved).some((id) => !keep.has(id))) save(HEALTH_KEY, Object.fromEntries(Object.entries(saved).filter(([id]) => keep.has(id))));
+  }, [mcpIds]);
+  useEffect(() => {
+    if (tab === "mcp" && mcpIds) check(mcpIds.split("\n").filter((id) => !checked.current.has(id)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, mcpIds]);
 
@@ -319,7 +393,7 @@ export function Toolbox({
     setBroken((b) => Object.fromEntries(Object.entries(b).filter(([k]) => k !== `${kind}:${id}`)));
     const slow = setTimeout(() => setBusy(key), 300);
     try {
-      await (kind === "skills" ? api.skillToggle(id, agent, !on) : api.mcpToggle(id, agent, !on));
+      await optimistic(() => (kind === "skills" ? api.skillToggle(id, agent, !on) : api.mcpToggle(id, agent, !on)));
     } catch (cause) {
       apply(on);
       setBroken((b) => ({ ...b, [`${kind}:${id}`]: agent }));
@@ -373,7 +447,7 @@ export function Toolbox({
   const mcpRow = (mcp: ToolMcp) => {
     if (!data) return null;
     const h = health[mcp.id] ?? { state: "checking" };
-    const tone = h.state === "ok" ? "ok" : h.state === "login" ? "warn" : h.state === "failed" ? "bad" : "pulse";
+    const tone = (h.state === "ok" ? "ok" : h.state === "login" ? "warn" : h.state === "failed" ? "bad" : "pulse") + (h.again ? " again" : "");
     const builtin = mcp.id === BUILTIN_MCP;
     // 第二行：能用时是它在做什么 / 连到哪；不能用时直接说怎么了。
     const sub =
@@ -391,7 +465,7 @@ export function Toolbox({
             <McpIcon builtin={builtin} name={mcp.name} server={mcp.server} />
             <span className="agent-text">
               <strong>
-                <span className={`dot ${tone}`} title={t.health[h.state]} aria-hidden />
+                <span className={`dot ${tone}`} title={h.again ? `${t.health[h.state]} · ${t.rechecking}` : t.health[h.state]} aria-hidden />
                 {builtin ? t.mediaMcp : mcp.name}
               </strong>
               <small className={sub.cls || undefined}>{sub.text}</small>
@@ -406,7 +480,7 @@ export function Toolbox({
               <div className="row" style={{ marginTop: 0, marginBottom: 12 }}>
                 {(h.why === "node" || h.why === "uv") && <Button kind="plain" onClick={() => void api.open(`runtime-${h.why}`)}>{t.mcpHowInstall(h.why === "node" ? "Node.js" : "uv")} ↗</Button>}
                 {h.why === "auth" && !builtin && <Button kind="plain" onClick={() => setEditing(mcp)}>{t.mcpChangeKey}</Button>}
-                <Button kind="quiet" onClick={() => check([mcp.id])}>{t.mcpRecheck}</Button>
+                <Button kind="quiet" onClick={() => check([mcp.id], true)}>{t.mcpRecheck}</Button>
               </div>
             )}
             <dl>
@@ -850,7 +924,7 @@ export function Toolbox({
 
   const skills = tab === "skills";
   // 技能多了才有搜索和排序；正在搜的时候即使删到只剩几个也保留着。
-  const findable = Boolean(data && (data.skills.length >= FIND_AT || query));
+  const findable = Boolean(data && (data.skills.length >= FIND_AT || typed));
   const view = data
     ? { ...arrange(data, { query: findable ? query : "", sort: findable ? sort : "name", pins }), searching: findable && query.trim().length > 0 }
     : null;
@@ -872,6 +946,21 @@ export function Toolbox({
   const row = (entry: Entry) => (entry.kind === "group" ? groupRow(entry) : skillRow(entry));
   const sectionTitle = (section: Section) =>
     section.id === OTHER ? t.otherSources : section.id === UNSORTED ? t.unsorted : section.id === ALL ? t.othersHead : section.title || section.id;
+  // MCP 页最上面那一组的标题右边：「启用于」和各 Agent 的图标（列头）。
+  const mcpColumns = data && (
+    <span className="col-counts">
+      <span className="col-label">{t.enabledIn}</span>
+      <span className="toggles">
+        {data.mcp_agents.map((agent) => (
+          <span key={agent} className="cnt" data-tip={label(agent)} aria-label={label(agent)}>
+            <AgentGlyph id={agent} />
+          </span>
+        ))}
+      </span>
+    </span>
+  );
+  // 先显示的上次那份没带 MCP：MCP 页等真的列表到了再显示（短短一下，显示占位行）。
+  const mcpData = data && !data.partial ? data : null;
   const builtins = data?.mcps.filter((m) => m.id === BUILTIN_MCP) ?? [];
   const mine = data?.mcps.filter((m) => m.id !== BUILTIN_MCP) ?? [];
   return (
@@ -885,7 +974,7 @@ export function Toolbox({
           </button>
           <button role="tab" type="button" aria-selected={!skills} className={skills ? undefined : "on"} onClick={() => onTab("mcp")}>
             {t.mcpTab}
-            <span className="count">{data?.mcps.length ?? "–"}</span>
+            <span className="count">{mcpData?.mcps.length ?? "–"}</span>
           </button>
         </div>
         {skills && findable && (
@@ -897,20 +986,25 @@ export function Toolbox({
             <input
               ref={findRef}
               type="search"
-              value={query}
+              value={typed}
               placeholder={t.searchSkills(data?.skills.length ?? 0)}
               aria-label={t.searchSkills(data?.skills.length ?? 0)}
               spellCheck={false}
               autoComplete="off"
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                setTyped(event.target.value);
+                if (!(event.nativeEvent as InputEvent).isComposing) setQueryOnly(event.target.value);
+              }}
+              onCompositionEnd={(event) => setQueryOnly(event.currentTarget.value)}
               onKeyDown={(event) => {
-                if (event.key !== "Escape") return;
+                // 输入法还在选字：Esc 是取消选字，交给输入法。
+                if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
                 event.preventDefault();
-                if (query) setQuery("");
+                if (typed) setQuery("");
                 else event.currentTarget.blur();
               }}
             />
-            {query ? (
+            {typed ? (
               <button type="button" className="find-clear" aria-label={t.searchClear} onClick={() => { setQuery(""); findRef.current?.focus(); }}>
                 <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden><path d="m4.5 4.5 7 7m0-7-7 7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
               </button>
@@ -923,17 +1017,33 @@ export function Toolbox({
           {skills ? (
             <Button kind="plain" onClick={() => void api.open("skills")}>{t.browseSkills} ↗</Button>
           ) : (
-            <Button kind="plain" disabled={!data} onClick={() => setEditing("new")}>{t.addMcp}</Button>
+            // 还没装 Agent 时加了也看不到（MCP 页只说先装 Agent），先不让加。
+            <Button kind="plain" disabled={!mcpData || mcpData.mcp_agents.length === 0} onClick={() => setEditing("new")}>{t.addMcp}</Button>
           )}
         </span>
       </div>
       {failed && <Notice tone="bad" action={<Button kind="quiet" onClick={() => void pull()}>{t.retry}</Button>}>{failed}</Notice>}
-      {!skills && data && data.imported > 0 && !snapshot.prefs.toolbox_notice_seen && (
+      {!skills && mcpData && mcpData.imported > 0 && !snapshot.prefs.toolbox_notice_seen && (
         <Notice action={<Button kind="quiet" onClick={() => void api.setPrefs({ ...snapshot.prefs, toolbox_notice_seen: true })}>{t.gotIt}</Button>}>
-          {t.importedNotice(data.imported)}
+          {t.importedNotice(mcpData.imported)}
         </Notice>
       )}
-      {!data && !failed && <p className="note">{t.checking}</p>}
+      {/* 从没读过（第一次打开工具箱），或 MCP 页还在等真的列表：几行占位，和真的列表一样高，读到了直接换上。 */}
+      {!failed && (!data || (!skills && !mcpData)) && (
+        <ul className="list skeleton-list" aria-busy="true" aria-label={t.loadingList}>
+          {[0, 1, 2, 3].map((i) => (
+            <li key={i} aria-hidden>
+              <div className="agent-row">
+                <span className="skeleton skeleton-icon" />
+                <span className="agent-text">
+                  <span className="skeleton skeleton-title" />
+                  <span className="skeleton skeleton-sub" />
+                </span>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
       {data && skills && (
         <>
           {data.skill_agents.length === 0 ? (
@@ -1002,24 +1112,21 @@ export function Toolbox({
           <p className="note">{t.skillsNote}</p>
         </>
       )}
-      {data && !skills && (
+      {mcpData && !skills && mcpData.mcp_agents.length === 0 && <p className="note">{t.noAgentsYet}</p>}
+      {mcpData && !skills && mcpData.mcp_agents.length > 0 && (
         <>
-          <div className="section-head">
-            <b>{t.mcpBuiltin}</b>
-            <span className="col-counts">
-              <span className="col-label">{t.enabledIn}</span>
-              <span className="toggles">
-                {data.mcp_agents.map((agent) => (
-                  <span key={agent} className="cnt" data-tip={label(agent)} aria-label={label(agent)}>
-                    <AgentGlyph id={agent} />
-                  </span>
-                ))}
-              </span>
-            </span>
-          </div>
-          <ul className="list">{builtins.map(mcpRow)}</ul>
+          {builtins.length > 0 && (
+            <>
+              <div className="section-head">
+                <b>{t.mcpBuiltin}</b>
+                {mcpColumns}
+              </div>
+              <ul className="list">{builtins.map(mcpRow)}</ul>
+            </>
+          )}
           <div className="section-head">
             <b>{t.mcpMine}</b>
+            {builtins.length === 0 && mcpColumns}
           </div>
           {mine.length ? (
             <ul className="list">{mine.map(mcpRow)}</ul>
@@ -1076,7 +1183,7 @@ export function Toolbox({
             setEditing(null);
             await pull();
             const ids = saved.map((s) => s.id);
-            check(ids);
+            check(ids, true);
             setFresh(ids);
             setTimeout(() => setFresh([]), 2600);
             if (saved.length === 1) setOpen(null);

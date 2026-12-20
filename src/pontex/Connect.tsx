@@ -1,9 +1,9 @@
-import { useId, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { api, type AgentId, type KeyReport, type Outcome, type Snapshot } from "./api";
 import { list, outcomeText, reason, statusText, timeText, type T } from "./i18n";
 import { active, Bar, cancellable, phaseText, useInstaller } from "./Install";
-import { AgentIcon, Button, Notice } from "./ui";
-import lineMarkSvg from "@/assets/brand/pontex-mark-line.svg?raw";
+import { AgentIcon, Button, Notice, useToast } from "./ui";
+import { KeyHero } from "./Mark";
 
 type Step =
   | { at: "key" }
@@ -24,6 +24,7 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
   // 这几种 Key 问题，下一步都是去控制台：提示旁边直接给按钮。
   const [toConsole, setToConsole] = useState(false);
   const { progress, missing, install, dialog } = useInstaller(snapshot, t);
+  const toast = useToast();
   // 默认全部接入；原来的配置会留底，随时切得回去。读不懂的不动。
   const [picked, setPicked] = useState<Set<AgentId>>(
     () =>
@@ -175,6 +176,15 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
     );
 
   const locked = step.outcomes.find((o) => o.locked_sessions)?.locked_sessions;
+  // 结果页上点「切到 PonteX」：和 Agent 页一样说一声，切不过去说为什么。
+  const switchNow = (agent: Snapshot["agents"][number]) =>
+    api.switch(agent.id, "pontex").then(
+      (outcome) =>
+        outcome.error
+          ? toast({ bad: true, text: reason(t, outcome.error) })
+          : toast({ text: t.switchedTo(agent.label, "pontex"), sub: t.restartOne(agent.label) }),
+      (cause) => toast({ bad: true, text: reason(t, String(cause)) }),
+    );
   return (
     <section>
       <div className="title-row">
@@ -205,8 +215,8 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
               </span>
               <span className="agent-actions">
                 {now && busy && cancellable(now) && <Button kind="quiet" onClick={() => void api.installCancel(agent.id)}>{t.cancel}</Button>}
-                {!busy && agent.installable && <Button kind="plain" onClick={() => install([agent])}>{failed ? t.retry : t.install}</Button>}
-                {!busy && ready && <Button kind="primary" onClick={() => void api.switch(agent.id, "pontex")}>{t.switchToPontex}</Button>}
+                {!busy && agent.installable && agent.install.state !== "checking" && <Button kind="plain" onClick={() => install([agent])}>{failed ? t.retry : t.install}</Button>}
+                {!busy && ready && <Button kind="primary" onClick={() => void switchNow(agent)}>{t.switchToPontex}</Button>}
                 {agent.id === "workbuddy" && agent.install.state === "missing" && (
                   <Button kind="quiet" onClick={() => void api.open("install", agent.id)}>{t.officialSite}</Button>
                 )}
@@ -257,61 +267,6 @@ function nowText(t: T, agent: Snapshot["agents"][number], picked: boolean): stri
 /** 通过后停留多久再进下一步（和 ui.css 里 key-light-pass 的时长一致）。 */
 const PASS_BEAT = 480;
 const stillness = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-/**
- * 第一次见面的一屏：背后一大片淡淡的光，前面是线条画的品牌图形（空心，像桥的图纸）。
- * 线和光同一组颜色（左蓝、中紫、右粉），像是光勾出来的。进场时线描一遍；Key 通过的一瞬间图形填满（桥接通了）。
- * 光只用在这里，其余页面保持安静。纯装饰，读屏跳过。
- */
-function KeyHero() {
-  return (
-    <div className="key-hero" aria-hidden>
-      <span className="key-light" />
-      <LineMark />
-    </div>
-  );
-}
-
-/** 线条版品牌图形的各段（pontex-mark-line.svg）：line 是要描的闭合轮廓（屋顶、两条腿），
- *  tip 是两只手臂（左、右），solid 是原图的檐，只在图形填满时用。 */
-const PARTS = [...lineMarkSvg.matchAll(/data-part="(\w+)" d="([^"]+)"/g)].map((m) => ({ kind: m[1], d: m[2] }));
-const partsOf = (kind: string) => PARTS.filter((p) => p.kind === kind).map((p) => p.d);
-const OUTLINES = partsOf("line");
-const ARMS = partsOf("tip");
-const SOLID = [...OUTLINES, ...partsOf("solid")];
-
-/**
- * 线条版的品牌图形（由 tools/pontex-line-mark.py 从原图算出来，不是机械描边）：
- * - 屋顶、两条腿各是一条闭合的线，处处一样粗、没有断口；
- * - 两只手臂各是一笔弧线：原图里檐的上沿和腿的上沿在腿外角同一点、同一斜率，所以手臂就是腿上沿往外延伸的那段，
- *   从尖端一路扫到腿内侧的弯钩，一条线连到底；在腿外角和其余的线一样粗，往尖端收细；
- * - 进场：线描一遍，两只手臂随后从腿外角向外伸出；Key 通过：填满，和原图一模一样。
- * 只有描线那一秒用虚线技巧，描完就是一整条实线。
- */
-function LineMark() {
-  const id = useId().replace(/:/g, "");
-  const ink = `url(#${id}g)`;
-  return (
-    <svg className="key-line" viewBox="-3 -3 189 155">
-      <defs>
-        <linearGradient id={`${id}g`} gradientUnits="userSpaceOnUse" x1="0" y1="20" x2="183" y2="130">
-          <stop offset="0" className="kl-1" />
-          <stop offset=".5" className="kl-2" />
-          <stop offset="1" className="kl-3" />
-        </linearGradient>
-      </defs>
-      <g className="kl-fill" fill={ink}>
-        {SOLID.map((d) => <path key={d} d={d} />)}
-      </g>
-      <g className="kl-stroke" fill="none" stroke={ink} strokeLinejoin="round">
-        {OUTLINES.map((d) => <path key={d} d={d} pathLength={1} />)}
-      </g>
-      <g fill={ink}>
-        {ARMS.map((d, i) => <path key={d} className={i < ARMS.length / 2 ? "kl-arm kl-arm-l" : "kl-arm kl-arm-r"} d={d} />)}
-      </g>
-    </svg>
-  );
-}
 
 /** 「Key 只发往…」前面的小锁：一眼看出这句是讲安全的。 */
 function LockGlyph() {

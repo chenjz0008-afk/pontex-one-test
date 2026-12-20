@@ -1,7 +1,7 @@
 {
   "productName": "PonteX One",
   "mainBinaryName": "pontex-one",
-  "version": "0.15.1",
+  "version": "0.15.2",
   "identifier": "com.ponte-x.one",
   "build": {
     "frontendDist": "../dist/pontex",

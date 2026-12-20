@@ -10,6 +10,7 @@ import { Toolbox, type Reveal } from "./Toolbox";
 import { UpdateDialog } from "./Update";
 import { SkillDialog } from "./Skill";
 import { CollectionDialog } from "./Collection";
+import { KeyHero } from "./Mark";
 import { Fatal } from "./Fatal";
 import { Brand, Button, ToastProvider, useToast } from "./ui";
 import { CaptionButtons, isWindows } from "./Frame";
@@ -21,6 +22,29 @@ const shell = isMac ? "app mac" : isWindows ? "app win" : "app";
 
 export function App() {
   const [view, setView] = useState<View | null>(null);
+  // 第一份状态到了：来得快（启动画面还没出来）就直接显示；启动画面已经出来了，至少让它停够 SPLASH_MIN，
+  // 不会一闪而过。等的这一下又来了新的，到时显示最新的那份；之后的照常立即显示。
+  const started = useRef(performance.now());
+  const arrival = useRef<"waiting" | "holding" | "open">("waiting");
+  const latest = useRef<View | null>(null);
+  const receive = useCallback((found: View) => {
+    latest.current = found;
+    if (arrival.current === "open") return setView(found);
+    if (arrival.current === "holding") return;
+    const elapsed = performance.now() - started.current;
+    // 窗口还藏着（开机自启、安静更新后重开）：没人在看启动画面，直接放内容。
+    // 藏着的窗口里计时器可能被系统停住，不然打开窗口时会白看一下启动画面。
+    const hold = document.visibilityState === "hidden" || elapsed < SPLASH_AFTER ? 0 : SPLASH_AFTER + SPLASH_MIN - elapsed;
+    if (hold <= 0) {
+      arrival.current = "open";
+      return setView(found);
+    }
+    arrival.current = "holding";
+    setTimeout(() => {
+      arrival.current = "open";
+      setView(latest.current);
+    }, hold);
+  }, []);
   const [page, setPage] = useState<Page>("home");
   // 网页来的安装请求一次只开一个窗口；关掉后自动取下一个（排队在后台）。
   const [request, setRequest] = useState<Pending | null>(null);
@@ -40,7 +64,7 @@ export function App() {
   useEffect(() => {
     let alive = true;
     const subscriptions = [
-      onState((found) => alive && setView(found)),
+      onState((found) => alive && receive(found)),
       onSkill(() => {
         if (!alive) return;
         // 正开着同一套的窗口：只换片型（一套装一次全都能做），不再排一个窗口。
@@ -52,7 +76,7 @@ export function App() {
       // 新版本下好了：后台已经把主窗口叫出来，这里弹「有新版本」窗口。
       onUpdate(() => alive && setShowUpdate(true)),
     ];
-    void api.snapshot().then((found) => alive && setView(found));
+    void api.snapshot().then((found) => alive && receive(found));
     next();
     const focus = () => void api.refresh().catch(() => undefined);
     window.addEventListener("focus", focus);
@@ -75,7 +99,12 @@ export function App() {
   }, [next]);
 
   const snapshot = view?.kind === "ready" ? view.snapshot : null;
-  const t = useMemo(() => pickLanguage(snapshot?.prefs.language), [snapshot?.prefs.language]);
+  // 状态到之前（启动画面）用上次记下的语言，和外观一样第一帧就对。
+  const language = snapshot ? snapshot.prefs.language : rememberedLanguage();
+  const t = useMemo(() => pickLanguage(language), [language]);
+  useEffect(() => {
+    if (snapshot) rememberLanguage(snapshot.prefs.language);
+  }, [snapshot]);
   useEffect(() => {
     document.documentElement.lang = t.lang === "zh" ? "zh-CN" : "en";
   }, [t]);
@@ -122,7 +151,8 @@ export function App() {
         </div>
         {isWindows && <CaptionButtons t={t} />}
       </header>
-      <main>
+      {/* 内容第一次到：从启动画面淡入（class 只加一次，动画只放一次）。 */}
+      <main className={view ? "arrived" : undefined}>
         <Body
           view={view}
           snapshot={snapshot}
@@ -184,11 +214,28 @@ export function App() {
 function UpdatedToast({ snapshot, t }: { snapshot: Snapshot; t: T }) {
   const toast = useToast();
   const { version, prefs } = snapshot;
+  // 每个版本只处理一次：记下版本号会让 prefs 变，这段不能因此重来（也不能因此撤掉下面等窗口打开的监听）。
+  const handled = useRef<string | null>(null);
+  const text = useRef(t.updated);
+  text.current = t.updated;
   useEffect(() => {
-    if (!version || prefs.last_version === version) return;
-    if (prefs.last_version) toast({ text: t.updated(version) });
+    if (!version || prefs.last_version === version || handled.current === version) return;
+    handled.current = version;
+    const before = prefs.last_version;
     void api.setPrefs({ ...prefs, last_version: version });
-  }, [version, prefs, t, toast]);
+    if (!before) return;
+    // 后台安静更新后是藏着重开的：现在弹，没人看见几秒就收了。等用户打开窗口时再说一声。
+    const say = () => toast({ text: text.current(version) });
+    if (document.visibilityState !== "hidden" && document.hasFocus()) return say();
+    const once = () => {
+      if (document.visibilityState === "hidden") return;
+      document.removeEventListener("visibilitychange", once);
+      window.removeEventListener("focus", once);
+      say();
+    };
+    document.addEventListener("visibilitychange", once);
+    window.addEventListener("focus", once);
+  }, [version, prefs, toast]);
   return null;
 }
 
@@ -213,7 +260,8 @@ function Announcements({ snapshot, t }: { snapshot: Snapshot; t: T }) {
       const was = previous.get(agent.id);
       const done = fresh.current.get(agent.id);
       const installed = Boolean(done) && agent.install.state === "installed";
-      const ready = agent.status.code === "ready" && was?.code !== "ready";
+      // 上一次还在检查（第一次打开、还不知道）：查出来是「可以切了」不算刚发生的，看那一行就够了，不弹。
+      const ready = agent.status.code === "ready" && was?.code !== "ready" && was?.code !== "checking";
       if (!installed && !ready) continue;
       fresh.current.delete(agent.id);
       const name = done?.desktop ? t.appInstalled : agent.label;
@@ -251,6 +299,53 @@ function UnknownLinks({ t, onCheck }: { t: T; onCheck: () => void }) {
   return null;
 }
 
+const LANGUAGE_KEY = "px-language";
+/** 空 = 跟随系统。读不到就跟随系统。 */
+function rememberedLanguage(): string | null {
+  try {
+    return localStorage.getItem(LANGUAGE_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+function rememberLanguage(language: string | null) {
+  try {
+    localStorage.setItem(LANGUAGE_KEY, language ?? "");
+  } catch {
+    // 记不下：下次启动画面跟随系统，不影响别的
+  }
+}
+
+/** 启动画面多久之后才出现：比这快就什么都不显示，不闪一下。 */
+const SPLASH_AFTER = 150;
+/** 启动画面出来了就至少停这么久（再短就是一闪）。 */
+const SPLASH_MIN = 500;
+/** 等了这么久还没好：出一行「正在准备…」，背后的光开始缓缓呼吸，表示还在做事。 */
+const SPLASH_WAITING = 1500;
+
+/**
+ * 软件刚打开、界面状态还没到的那一下：输入 Key 页那幅线条画（描一遍，背后的光），和「见面」时一样。
+ * 只在真的要等时出现；内容一到就淡入替换。之后各页先显示上次的结果、后台核对，不再挡着整屏等。
+ */
+function Splash({ t }: { t: T }) {
+  const [stage, setStage] = useState<"none" | "shown" | "waiting">("none");
+  useEffect(() => {
+    const shown = setTimeout(() => setStage("shown"), SPLASH_AFTER);
+    const waiting = setTimeout(() => setStage("waiting"), SPLASH_WAITING);
+    return () => {
+      clearTimeout(shown);
+      clearTimeout(waiting);
+    };
+  }, []);
+  if (stage === "none") return null;
+  return (
+    <section className={`splash${stage === "waiting" ? " waiting" : ""}`} role="status">
+      <KeyHero />
+      <p className="splash-note" aria-hidden={stage !== "waiting"}>{t.starting}</p>
+    </section>
+  );
+}
+
 function Body(props: {
   view: View | null;
   snapshot: Snapshot | null;
@@ -266,7 +361,7 @@ function Body(props: {
   onRevealed: () => void;
 }) {
   const { view, snapshot, t, page, setPage, onboarding } = props;
-  if (!view) return <p className="center muted">{t.checking}</p>;
+  if (!view) return <Splash t={t} />;
   if (view.kind === "failed") return <Fatal error={view.error} t={t} />;
   if (!snapshot) return null;
   if (page === "settings") return <Settings snapshot={snapshot} t={t} onConnect={() => setPage("connect")} />;

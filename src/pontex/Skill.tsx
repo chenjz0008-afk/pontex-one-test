@@ -125,6 +125,12 @@ export function SkillDialog({
     );
   }
 
+  // 一个都选不了：要么都已经是最新的，要么还没装 Agent。说清楚，给出路，不让人对着一个灰按钮。
+  const selectable = (target: SkillPreview["targets"][number]) => target.installed && target.state.kind !== "linked" && target.state.kind !== "up-to-date";
+  const stuck = !preview.targets.some(selectable);
+  // 「已是最新」只在真有一份最新的时候说；只是被别的工具链接着的（linked），每一行自己会说明，不另外下结论。
+  const current = stuck && preview.targets.some((x) => x.installed && x.state.kind === "up-to-date");
+  const noAgents = stuck && !preview.targets.some((x) => x.installed);
   return (
     <Dialog title={preview.title} onClose={onClose} locked={busy}>
       <p className="muted">{t.skillFrom(preview.version, preview.file_count)}</p>
@@ -137,7 +143,7 @@ export function SkillDialog({
       )}
       <ul className="list compact">
         {preview.targets.map((target) => {
-          const off = !target.installed || target.state.kind === "linked" || target.state.kind === "up-to-date";
+          const off = !selectable(target);
           const hint = !target.installed
             ? t.skillNotInstalled
             : placeText(t, target.state, target.dir) || (target.verified ? "" : t.skillUnverified);
@@ -164,12 +170,20 @@ export function SkillDialog({
         })}
       </ul>
       {error && <Notice tone="bad">{error}</Notice>}
-      <div className="row end">
-        <Button kind="quiet" disabled={busy} onClick={onClose}>{t.cancel}</Button>
-        <Button kind="primary" busy={busy} disabled={picked.size === 0} onClick={() => void install()}>
-          {busy ? t.installing : picked.size ? t.skillInstall(picked.size) : t.skillPick}
-        </Button>
-      </div>
+      {(current || noAgents) && <Notice>{current ? t.skillAllCurrent : t.noAgentsYet}</Notice>}
+      {stuck ? (
+        <div className="row end">
+          {current && <Button kind="quiet" onClick={onManage}>{t.skillManage}</Button>}
+          <Button kind="primary" autoFocus onClick={onClose}>{t.close}</Button>
+        </div>
+      ) : (
+        <div className="row end">
+          <Button kind="quiet" disabled={busy} onClick={onClose}>{t.cancel}</Button>
+          <Button kind="primary" busy={busy} disabled={picked.size === 0} onClick={() => void install()}>
+            {busy ? t.installing : picked.size ? t.skillInstall(picked.size) : t.skillPick}
+          </Button>
+        </div>
+      )}
     </Dialog>
   );
 }

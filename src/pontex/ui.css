@@ -710,3 +710,37 @@ mark { background: color-mix(in srgb, #ffd43b 45%, transparent); color: inherit;
 @media (hover: none) { .pin { opacity: 1; } }
 @media (max-width: 600px) { .find kbd { display: none; } }
 @media (prefers-reduced-motion: reduce) { .list > li.flash > .agent-row, .members > li.flash > .agent-row { animation: none; } }
+
+/* ---------- 加载 ----------
+   原则：先显示上次的结果，后台核对，不挡整屏；只有真的什么都没有时才占位。
+   · 启动画面：软件刚打开、界面状态还没到的那一下（150ms 内到了就不出现），和输入 Key 页同一幅线条画；
+     超过 1.5 秒加一行「正在准备…」，图形缓缓呼吸。内容一到就淡入。
+   · 占位条：形状和真的内容一样（图标、标题、一行说明），换上真的内容时不跳动；一道很淡的光从左往右扫过。 */
+main.arrived { animation: fade-in .28s cubic-bezier(.2, .7, .2, 1) both; }
+main > section.splash { position: relative; isolation: isolate; overflow: clip; min-height: 100cqh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding-bottom: clamp(56px, 13cqh, 112px); }
+.splash .key-hero { margin-bottom: 18px; }
+.splash-note { min-height: 1.6em; color: var(--ink-3); font-size: 12.5px; opacity: 0; transition: opacity .4s ease; }
+.splash.waiting .splash-note { opacity: 1; }
+.splash.waiting .key-hero { animation: splash-breathe 2.6s ease-in-out infinite; }
+@keyframes splash-breathe { 50% { opacity: .7; transform: scale(.985); } }
+.skeleton { display: block; height: 10px; border-radius: 5px; background: linear-gradient(90deg, var(--fill) 0%, var(--fill-hover) 50%, var(--fill) 100%); background-size: 220% 100%; animation: shimmer 1.5s ease-in-out infinite; }
+@keyframes shimmer { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+.skeleton-text { display: flex !important; align-items: center; height: 1.55em; }
+.skeleton-text .skeleton { width: 9.5em; }
+.skeleton-list > li > .agent-row { gap: 14px; padding: 12px 8px 12px 16px; pointer-events: none; }
+.skeleton-icon { flex: none; width: 30px; height: 30px; margin: 2px; border-radius: 8px; }
+.skeleton-title { width: 8em; height: 12px; margin: 3px 0 9px; }
+.skeleton-sub { width: 15em; max-width: 60cqi; }
+.skeleton-list > li:nth-child(odd) .skeleton-title { width: 6.5em; }
+.skeleton-list > li:nth-child(odd) .skeleton-sub { width: 12em; }
+/* MCP 的点：显示的是上次的结果、正在重新检查 → 点外一圈同色的淡环轻轻扩散 */
+.dot.again { position: relative; }
+.dot.again::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 1.5px solid currentColor; color: inherit; opacity: 0; animation: recheck 1.6s ease-out infinite; }
+.dot.again.ok::after { color: var(--ok); }
+.dot.again.warn::after { color: var(--warn); }
+.dot.again.bad::after { color: var(--bad); }
+@keyframes recheck { 0% { opacity: .55; transform: scale(.6); } 100% { opacity: 0; transform: scale(1.5); } }
+@media (prefers-reduced-motion: reduce) {
+  main.arrived, .splash .key-hero, .splash .key-light, .splash .key-line path, .splash .key-line g, .skeleton, .dot.again::after { animation: none !important; }
+  .dot.again::after { opacity: .4; }
+}

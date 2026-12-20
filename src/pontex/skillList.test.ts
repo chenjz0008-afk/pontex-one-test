@@ -133,4 +133,21 @@ describe("工具箱技能列表", () => {
     ]);
     expect(marks("pdf", "")).toEqual([{ text: "pdf", on: false }]);
   });
+
+  it("几个词可以分在套件和它的技能上：「全流程 剧本」：「全流程」只在套件名里，「剧本」只在一步里", () => {
+    const { rest } = arrange(data, { query: "全流程 剧本" });
+    expect(keys(rest)).toEqual([groupKey(drama.id)]);
+    const found = rest[0] as Extract<(typeof rest)[number], { kind: "group" }>;
+    expect(found.members.map((m) => m.slug)).toEqual(["drama-script"]);
+    expect(found.open).toBe(true);
+  });
+
+  it("搜分类名能找到这个分类里的技能", () => {
+    const categorized = { ...data, skills: data.skills.map((s) => (s.dir === "pdf" ? { ...s, category: "office" } : s)), categories: [{ id: "office", title: "办公文档" }] };
+    expect(keys(arrange(categorized, { query: "办公" }).rest)).toEqual([skillKey("pdf")]);
+  });
+
+  it("标出对上的字：全角半角、大小写都算", () => {
+    expect(marks("读写 ＰＤＦ 文件", "pdf")).toEqual([{ text: "读写 ", on: false }, { text: "ＰＤＦ", on: true }, { text: " 文件", on: false }]);
+  });
 });

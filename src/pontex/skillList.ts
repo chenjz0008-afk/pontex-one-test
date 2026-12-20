@@ -6,8 +6,9 @@
 //   也可以按名称（中文按拼音）或按安装时间，这时不分组。每组里套件在前（像访达的「文件夹在前」）。
 // - 常用 = 您自己置顶的：在最上面，按置顶的先后。用了多少次我们不知道，也不去读 Agent 的对话记录来猜。
 // - 开关一个技能不改变它的位置：顺序只跟分类、名称、安装时间、置顶有关。
-// - 搜索：几个词都要对上（空格分开），查名称、介绍、片型、常见说法、包含的技能。
+// - 搜索：几个词都要对上（空格分开），查名称、介绍、片型、常见说法、包含的技能、所在的分类。
 //   套件本身对上了显示整套；对上的是片型，展开时那个片型已经选好；只对上了其中几个技能，就只显示那几个，并且展开着。
+//   几个词可以分在套件和它的技能上（「视频 字幕」：套件名有「视频」，里面的一个技能讲「字幕」）。
 import type { Toolbox, ToolGroup, ToolSkill } from "./api";
 
 export type Sort = "category" | "name" | "recent";
@@ -66,7 +67,8 @@ export function arrange(
   const byDir = new Map(data.skills.map((s) => [s.dir, s]));
   const grouped = new Set(data.groups.flatMap((g) => g.members.flatMap((m) => (m.dir ? [m.dir] : []))));
   const added = (dir: string | null) => (dir ? byDir.get(dir)?.added ?? 0 : 0);
-  const skillText = (s: ToolSkill | undefined) => (s ? [s.title, s.name, s.summary, s.description, s.dir, s.example] : []);
+  const categoryTitle = (id: string | null | undefined) => (id ? data.categories?.find((c) => c.id === id)?.title : undefined);
+  const skillText = (s: ToolSkill | undefined) => (s ? [s.title, s.name, s.summary, s.description, s.dir, s.example, categoryTitle(s.category)] : []);
 
   const groups: Entry[] = data.groups.flatMap((group) => {
     const key = groupKey(group.id);
@@ -74,10 +76,11 @@ export function arrange(
     // 对上的是片型：展开、选好那一种（不管名字、介绍里有没有这个词），拿那句话最快。
     const genre = group.genres?.find((g) => hit(words, g.label, g.start));
     if (genre) return [{ kind: "group" as const, key, group, members: group.members, open: true, genre: genre.id }];
-    if (hit(words, group.title, group.slug, group.description, ...(group.aliases ?? []))) {
-      return [{ kind: "group" as const, key, group, members: group.members }];
-    }
-    const members = group.members.filter((m) => hit(words, m.role, m.title, m.slug, m.note, ...skillText(m.dir ? byDir.get(m.dir) : undefined)));
+    const own = [group.title, group.slug, group.description, group.category_title, categoryTitle(group.category), ...(group.aliases ?? [])];
+    if (hit(words, ...own)) return [{ kind: "group" as const, key, group, members: group.members }];
+    // 套件本身已经对上的词，技能那边就不用再对。
+    const rest = words.filter((w) => !hit([w], ...own));
+    const members = group.members.filter((m) => hit(rest, m.role, m.title, m.slug, m.note, ...skillText(m.dir ? byDir.get(m.dir) : undefined)));
     return members.length ? [{ kind: "group" as const, key, group, members, open: true }] : [];
   });
   const skills: Entry[] = data.skills
@@ -120,11 +123,13 @@ export function arrange(
   return { pinned, sections: list, count };
 }
 
-/** 把文字按搜索词切开，对上的部分标出来（大小写不敏感）。 */
+/** 把文字按搜索词切开，对上的部分标出来（大小写、全角半角都不敏感，和搜索同一个口径）。 */
 export function marks(text: string, query: string): { text: string; on: boolean }[] {
   const words = terms(query);
   if (!words.length || !text) return [{ text, on: false }];
-  const lower = text.toLowerCase();
+  // 逐字折叠（全角 Ａ → a），长度不变才能按位置标；个别字折叠后变长的，退回只比大小写。
+  const folded = [...text].map((ch) => fold(ch)).join("");
+  const lower = folded.length === text.length ? folded : text.toLowerCase();
   const on = new Array<boolean>(text.length).fill(false);
   for (const w of words) {
     for (let at = lower.indexOf(w); at >= 0; at = lower.indexOf(w, at + 1)) on.fill(true, at, at + w.length);

@@ -12,6 +12,12 @@ const zh = {
   close: "关闭",
   retry: "重试",
   checking: "正在检查…",
+  /** 启动画面：等了一会儿还没好才出现。 */
+  starting: "正在准备…",
+  /** 读屏用：列表还在读。 */
+  loadingList: "正在读取…",
+  /** MCP 的点：先显示上次的结果，正在重新检查。 */
+  rechecking: "正在重新检查",
   // 连接
   connectTitle: "输入 PonteX Key",
   connectLead: "验证后，为这台电脑上的 Agent 接入 PonteX。",
@@ -114,6 +120,7 @@ const zh = {
   skillNotInstalled: "未安装",
   skillInstall: (n: number) => `安装到 ${n} 个 Agent`,
   skillPick: "请选择 Agent",
+  skillAllCurrent: "已经装好最新版，不用再装。",
   skillDone: "安装完成",
   skillDoneBody: (title: string, v: string) => `「${title}」（版本 ${v}）已安装到：`,
   skillFailed: "有 Agent 没有装上",
@@ -526,6 +533,9 @@ const en: Dict = {
   close: "Close",
   retry: "Retry",
   checking: "Checking…",
+  starting: "Getting ready…",
+  loadingList: "Loading…",
+  rechecking: "Checking again",
   connectTitle: "Enter your PonteX key",
   connectLead: "Once verified, the agents on this computer can use PonteX.",
   keyLabel: "API key",
@@ -623,6 +633,7 @@ const en: Dict = {
   skillNotInstalled: "Not installed",
   skillInstall: (n) => `Install to ${n} agent${n === 1 ? "" : "s"}`,
   skillPick: "Choose an agent",
+  skillAllCurrent: "Already installed and up to date.",
   skillDone: "Installed",
   skillDoneBody: (title, v) => `“${title}” (version ${v}) was installed to:`,
   skillFailed: "Some agents failed",

@@ -18,7 +18,7 @@ export function Fatal({ error, t }: { error: { code: string; detail: string }; t
     try {
       setMessage({ bad: false, text: t.diagnosed(await api.diagnose()) });
     } catch (cause) {
-      setMessage({ bad: true, text: String(cause) });
+      setMessage({ bad: true, text: reason(t, String(cause)) });
     }
   }
   return (

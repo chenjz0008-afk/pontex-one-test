@@ -357,6 +357,8 @@ export interface Toolbox {
   mcps: ToolMcp[];
   mcp_agents: AgentId[];
   imported: number;
+  /** 软件刚打开时先显示的上次那份：只有技能，不带 MCP（MCP 配置里常有令牌，不记）。真的列表一到就换掉。 */
+  partial?: boolean;
 }
 
 /** 「默认型号」下拉框里的一个型号（和 Agent 调 pontex_list_models 看到的同一份）。 */
@@ -544,6 +546,8 @@ export const api = {
   updateInstall: () => invoke<void>("px_update_install"),
   // AI 工具箱
   toolbox: () => invoke<Toolbox>("px_toolbox"),
+  /** 上次读到的工具箱（打开就显示，后台再换新）；从没读过时是 null。 */
+  toolboxCached: () => invoke<Toolbox | null>("px_toolbox_cached"),
   skillToggle: (dir: string, agent: AgentId, enabled: boolean) =>
     invoke<void>("px_skill_toggle", { dir, agent, enabled }),
   mcpToggle: (id: string, agent: AgentId, enabled: boolean) =>

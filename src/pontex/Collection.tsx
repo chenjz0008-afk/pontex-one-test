@@ -308,6 +308,7 @@ export function CollectionDialog({
   };
   // 只列装着的 Agent：没装的反正选不了，列出来只占地方（要装去 Agent 页）。
   const targets = (members.find((m) => m.preview)?.preview?.targets ?? []).filter((x) => x.installed);
+  const settled = Boolean(preview) && (!targets.length || !all.some((m) => needsWork(m, targets.map((x) => x.agent))));
   const unverified = (agent: AgentId) => members.some((m) => m.preview && !m.preview.targets.find((x) => x.agent === agent)?.verified);
   // 要做的全是换新版：按钮说「更新」。
   const updating = todo.length > 0 && todo.every((m) => targetsOf(m, agents).every((x) => x.state.kind !== "new" && x.state.kind !== "renamed"));
@@ -417,7 +418,9 @@ export function CollectionDialog({
         </Notice>
       )}
       <div className="row end">
-        <Button kind="quiet" disabled={busy} onClick={onClose}>{t.cancel}</Button>
+        {/* 这一套本身没有要做的（在所有装着的 Agent 上都已是最新，或者没有 Agent）：左边是「关闭」，没什么可取消的。
+            只看这一套本身，不看勾了哪些：不然勾来勾去，按钮上的字跟着变。 */}
+        <Button kind="quiet" disabled={busy} onClick={onClose}>{settled ? t.close : t.cancel}</Button>
         <Button kind="primary" busy={busy || (!preview && !error)} disabled={!preview || !agents.length || !todo.length || Boolean(blocked)} onClick={() => void install()}>
           {busy ? (updating ? t.updating : t.installing) : button}
         </Button>

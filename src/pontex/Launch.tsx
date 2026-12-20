@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboar
 import { api, type Agent, type Folder, type Folders } from "./api";
 import { reason, type T } from "./i18n";
 import { Button, useToast } from "./ui";
+import { fold, terms } from "./skillList";
 import { isWindows } from "./Frame";
 
 /** 「打开」做什么：在终端里（弹文件夹）、打开应用，或者没有。 */
@@ -108,6 +109,8 @@ function FolderMenu(props: {
   const { agent, t, anchor, onClose, onLaunch } = props;
   const [data, setData] = useState<Folders | null>(null);
   const [mode, setMode] = useState<"list" | "new">("list");
+  // 框里的字和拿来搜的字分开：拼音还没选字时不拿字母去搜（和技能搜索一样）。
+  const [typed, setTyped] = useState("");
   const [query, setQuery] = useState("");
   const [name, setName] = useState("");
   const [parent, setParent] = useState<string | null>(null);
@@ -146,15 +149,17 @@ function FolderMenu(props: {
     return () => document.removeEventListener("mousedown", down);
   }, [anchor, onClose]);
   const onKey = (event: KeyboardEvent) => {
-    if (event.key !== "Escape") return;
+    // 输入法还在选字：Esc 是取消选字，不是关菜单。
+    if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.stopPropagation();
     if (mode === "new") setMode("list");
     else onClose();
   };
 
   const recents = data?.recents ?? [];
-  const q = query.trim().toLowerCase();
-  const shown = q ? recents.filter((f) => f.path.toLowerCase().includes(q)) : recents;
+  // 只搜看得见的：文件夹名和它在哪（整条路径里都有用户名，搜用户名会全对上）。几个词都要对上，全角半角、大小写不分。
+  const words = terms(query);
+  const shown = words.length ? recents.filter((f) => words.every((w) => fold(`${f.name}\n${dirName(t, f.parent)}`).includes(w))) : recents;
 
   async function forget(folder: Folder) {
     const removed = await api.forgetFolder(folder.path).catch(() => null);
@@ -251,10 +256,14 @@ function FolderMenu(props: {
           className="pop-q"
           autoFocus
           placeholder={t.searchFolders(recents.length)}
-          value={query}
+          value={typed}
           spellCheck={false}
           autoComplete="off"
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setTyped(e.target.value);
+            if (!(e.nativeEvent as InputEvent).isComposing) setQuery(e.target.value);
+          }}
+          onCompositionEnd={(e) => setQuery(e.currentTarget.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.nativeEvent.isComposing && shown[0]) {
               e.preventDefault();
@@ -284,7 +293,7 @@ function FolderMenu(props: {
                 <button type="button" className="px" aria-label={t.forgetFolder} title={t.forgetFolder} onClick={() => void forget(folder)}>×</button>
               </div>
             ))}
-            {!shown.length && <p className="pop-none">{t.noFolderMatch(query)}</p>}
+            {!shown.length && <p className="pop-none">{t.noFolderMatch(query.trim())}</p>}
           </div>
           <hr />
         </>

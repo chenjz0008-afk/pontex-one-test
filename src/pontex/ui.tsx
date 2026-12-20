@@ -8,7 +8,7 @@ import gemini from "@/icons/extracted/gemini.svg";
 import grok from "@/icons/extracted/grok.svg";
 import workbuddy from "@/assets/brand/workbuddy-icon.svg";
 import type { AgentId } from "./api";
-import type { T } from "./i18n";
+import { reason, type T } from "./i18n";
 
 /** Codex、Grok 是单色图形（暗色下反白）；WorkBuddy 是自带底色的应用图标，两种主题都不动。 */
 const ICONS: Record<AgentId, { src: string; kind?: "mono" | "app" }> = {
@@ -101,32 +101,40 @@ export function ToastProvider({ t, children }: { t: T; children: ReactNode }) {
       {children}
       <div className="toasts">
         {items.map((item) => (
-          <Toast key={item.id} item={item} t={t} onClose={() => close(item.id)} />
+          <Toast key={item.id} item={item} t={t} onClose={() => close(item.id)} onFailed={(cause) => show({ bad: true, text: reason(t, String(cause)) })} />
         ))}
       </div>
     </ToastContext.Provider>
   );
 }
 
-function Toast({ item, t, onClose }: { item: ToastMessage & { leaving?: boolean }; t: T; onClose: () => void }) {
+function Toast({ item, t, onClose, onFailed }: { item: ToastMessage & { leaving?: boolean }; t: T; onClose: () => void; onFailed: (cause: unknown) => void }) {
   const actions = [...(item.actions ?? []), ...(item.undo ? [{ label: t.undo, run: item.undo }] : [])];
   // 带按钮的多留一会儿，够人看清再点。
   const life = item.bad ? 0 : actions.length ? 9000 : 4000;
   const left = useRef(life);
   const since = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout>>();
+  // 鼠标停着、键盘停着，两样都可能同时有：只在真的在计时时扣掉已经过去的时间，不重复扣。
+  const ticking = useRef(false);
   const run = useCallback(() => {
-    if (!life) return;
+    if (!life || ticking.current) return;
+    ticking.current = true;
     since.current = Date.now();
     timer.current = setTimeout(onClose, left.current);
   }, [life, onClose]);
   const pause = () => {
+    if (!ticking.current) return;
+    ticking.current = false;
     clearTimeout(timer.current);
     left.current = Math.max(1500, left.current - (Date.now() - since.current));
   };
   useEffect(() => {
     run();
-    return () => clearTimeout(timer.current);
+    return () => {
+      clearTimeout(timer.current);
+      ticking.current = false;
+    };
     // 只在出现时开始计时：onClose 每次渲染都是新的，不能因为它重新计时。
   }, []);
   return (
@@ -135,6 +143,9 @@ function Toast({ item, t, onClose }: { item: ToastMessage & { leaving?: boolean 
       role={item.bad ? "alert" : "status"}
       onMouseEnter={pause}
       onMouseLeave={run}
+      // 用键盘移到「撤销」上也不计时，免得刚到就收起。
+      onFocus={pause}
+      onBlur={(event) => !event.currentTarget.contains(event.relatedTarget) && run()}
     >
       <span className={item.bad ? "ic bad" : "ic ok"} aria-hidden>
         {item.bad ? (
@@ -155,7 +166,10 @@ function Toast({ item, t, onClose }: { item: ToastMessage & { leaving?: boolean 
                 className={action.quiet ? "quiet" : undefined}
                 onClick={() => {
                   onClose();
-                  void action.run();
+                  // 撤销、重试这类没做成：要说，不然以为已经撤回了。
+                  void Promise.resolve()
+                    .then(action.run)
+                    .catch(onFailed);
                 }}
               >
                 {action.label}

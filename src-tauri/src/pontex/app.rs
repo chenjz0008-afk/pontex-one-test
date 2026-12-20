@@ -721,11 +721,13 @@ struct Toolbox {
 
 #[tauri::command]
 async fn px_toolbox(runtime: State<'_, Runtime>) -> Result<Toolbox, String> {
+    let started = Instant::now();
     let core = runtime.core()?;
     let installed: Vec<AgentId> = core.snapshot().agents.iter().filter(|a| a.install.usable()).map(|a| a.id).collect();
     let _guard = core.op.lock().await;
+    let waited = started.elapsed();
     let worker = core.clone();
-    blocking(move || {
+    let toolbox = blocking(move || {
         let engine = worker.engine();
         let imported = engine.mcp_import().unwrap_or_else(|e| {
             log::warn!("[PONTEX] 读入各 Agent 的 MCP 有失败: {e}");
@@ -734,7 +736,7 @@ async fn px_toolbox(runtime: State<'_, Runtime>) -> Result<Toolbox, String> {
         let skill_agents: Vec<AgentId> = toolbox::AGENTS.into_iter().filter(|a| installed.contains(a)).collect();
         let mut skills = toolbox::list(&skill_agents);
         toolbox::enrich(&mut skills, &catalog::load(), &skills::chosen());
-        Ok(Toolbox {
+        Ok::<_, String>(Toolbox {
             groups: collections::groups(&skills),
             skills,
             skill_agents,
@@ -744,7 +746,51 @@ async fn px_toolbox(runtime: State<'_, Runtime>) -> Result<Toolbox, String> {
             categories: catalog::load().categories,
         })
     })
-    .await?
+    .await??;
+    // 记下这一份：下次打开软件时工具箱先显示它，再在后台换新（见 `px_toolbox_cached`）。
+    if let Err(error) = save_toolbox_cache(&toolbox) {
+        log::warn!("[PONTEX] 工具箱记不下: {error}");
+    }
+    let took = started.elapsed();
+    if took > Duration::from_millis(500) {
+        log::info!("[PONTEX] 读工具箱 {} ms（等锁 {} ms）", took.as_millis(), waited.as_millis());
+    }
+    Ok(toolbox)
+}
+
+/// 上次读到的工具箱（本机私有文件，和其他状态文件一样只有自己能读）。打开就显示，不等锁、不读各 Agent。
+fn toolbox_cache() -> std::path::PathBuf {
+    upstream::device_dir().join("toolbox.json")
+}
+
+/// 只记技能这一半：MCP 的配置里常有令牌（环境变量、请求头，也可能在参数和网址里），
+/// 这个文件夹是「打开数据文件夹」打开的那个，用户可能整个发给客服，所以一个都不记。
+/// 记下的标成 `partial`：MCP 页等真的列表到了再显示。
+fn toolbox_snapshot(toolbox: &Toolbox) -> Result<serde_json::Value, String> {
+    let mut value = serde_json::to_value(toolbox).map_err(|e| e.to_string())?;
+    value["mcps"] = serde_json::json!([]);
+    value["imported"] = serde_json::json!(0);
+    value["partial"] = serde_json::json!(true);
+    Ok(value)
+}
+
+fn save_toolbox_cache(toolbox: &Toolbox) -> Result<(), String> {
+    let bytes = serde_json::to_vec(&toolbox_snapshot(toolbox)?).map_err(|e| e.to_string())?;
+    upstream::write_private(&toolbox_cache(), &bytes)
+}
+
+#[tauri::command]
+async fn px_toolbox_cached() -> Option<serde_json::Value> {
+    blocking(|| {
+        std::fs::read(toolbox_cache())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            // 只认标成 partial 的（没带 MCP 配置的那种）；别的样子一律当没有。
+            .filter(|value| value["partial"] == serde_json::json!(true))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[tauri::command]
@@ -837,7 +883,10 @@ async fn px_mcp_check(runtime: State<'_, Runtime>, ids: Vec<String>) -> Result<V
             .collect::<Vec<_>>()
     })
     .await?;
-    Ok(mcp::check(servers).await)
+    let (count, started) = (servers.len(), Instant::now());
+    let health = mcp::check(servers).await;
+    log::info!("[PONTEX] 检查 {count} 个 MCP 能不能连上：{} ms", started.elapsed().as_millis());
+    Ok(health)
 }
 
 /// 这台电脑上有没有 Node.js、uv、Docker：添加 MCP 时先说缺什么。
@@ -1567,6 +1616,7 @@ pub fn run() {
             px_forget_folder,
             px_restore_folder,
             px_toolbox,
+            px_toolbox_cached,
             px_skill_toggle,
             px_mcp_toggle,
             px_mcp_save,
@@ -1618,5 +1668,40 @@ mod queue_tests {
         enqueue(&mut queue, set("ai-drama", None));
         // 一套一个窗口，片型是最后点的那种；排队顺序不变。
         assert_eq!(queue, [set("video-edit", Some("talking-head")), Pending::Skill { slug: "brandkit".into() }, set("ai-drama", None)]);
+    }
+}
+
+#[cfg(test)]
+mod toolbox_cache_tests {
+    use super::*;
+
+    #[test]
+    fn the_remembered_toolbox_never_holds_mcp_settings() {
+        let toolbox = Toolbox {
+            skills: Vec::new(),
+            skill_agents: vec![AgentId::ClaudeCode],
+            mcps: vec![upstream::Mcp {
+                id: "github".into(),
+                name: "GitHub".into(),
+                server: serde_json::json!({
+                    "command": "npx",
+                    "args": ["server", "--token", "ghp_secret_in_args"],
+                    "env": {"GITHUB_TOKEN": "ghp_secret_in_env"},
+                    "url": "https://example.com/mcp?key=secret_in_url",
+                }),
+                on: vec![AgentId::ClaudeCode],
+            }],
+            mcp_agents: vec![AgentId::ClaudeCode],
+            imported: 3,
+            groups: Vec::new(),
+            categories: Vec::new(),
+        };
+        let saved = toolbox_snapshot(&toolbox).unwrap();
+        let text = saved.to_string();
+        assert!(!text.contains("secret"), "MCP 的令牌不能落进这个文件：{text}");
+        assert_eq!(saved["mcps"], serde_json::json!([]));
+        assert_eq!(saved["partial"], serde_json::json!(true));
+        assert_eq!(saved["imported"], serde_json::json!(0), "「新读进来几个」只在真的读的那次说");
+        assert_eq!(saved["mcp_agents"], serde_json::json!(["claude-code"]));
     }
 }

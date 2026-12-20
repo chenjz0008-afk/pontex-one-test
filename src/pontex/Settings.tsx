@@ -9,7 +9,9 @@ import { Button, Dialog, Notice, useToast } from "./ui";
 export function Settings({ snapshot, t, onConnect }: { snapshot: Snapshot; t: T; onConnect: () => void }) {
   const [autostart, setAutostart] = useState<boolean | null>(null);
   const [confirming, setConfirming] = useState(false);
-  const [message, setMessage] = useState<{ bad: boolean; text: string } | null>(null);
+  // 结果用浮层提示：点的按钮多在页面下面，提示放在页顶会看不见，以为没反应。
+  const toast = useToast();
+  const failed = (cause: unknown) => toast({ bad: true, text: reason(t, String(cause)) });
   useEffect(() => {
     void api.autostart(null).then(setAutostart).catch(() => setAutostart(null));
   }, []);
@@ -17,12 +19,12 @@ export function Settings({ snapshot, t, onConnect }: { snapshot: Snapshot; t: T;
   useEffect(() => {
     void api.folders().then(setFolders).catch(() => setFolders(null));
   }, [snapshot.prefs.folders_dir]);
-  const save = (change: Partial<Prefs>) => void api.setPrefs({ ...snapshot.prefs, ...change });
+  // 存不进去要说：不然开关看着变了，其实没生效。
+  const save = (change: Partial<Prefs>) => void api.setPrefs({ ...snapshot.prefs, ...change }).catch(failed);
 
   return (
     <section>
       <h1 className="sr-only">{t.settings}</h1>
-      {message && <Notice tone={message.bad ? "bad" : "info"}>{message.text}</Notice>}
       <Group title="PonteX">
         {snapshot.connected ? (
           <KeyRow snapshot={snapshot} t={t} />
@@ -85,7 +87,7 @@ export function Settings({ snapshot, t, onConnect }: { snapshot: Snapshot; t: T;
               void api
                 .autostart(e.target.checked)
                 .then(setAutostart)
-                .catch((cause) => setMessage({ bad: true, text: String(cause) }))
+                .catch(failed)
             }
           />
         </Item>
@@ -96,7 +98,7 @@ export function Settings({ snapshot, t, onConnect }: { snapshot: Snapshot; t: T;
       <Group title={t.helpSection}>
         <Item label={t.docs}><Button onClick={() => void api.open("docs")}>docs.ponte-x.com</Button></Item>
         <Item label={t.diagnose} hint={t.diagnoseHint}>
-          <Button onClick={() => void api.diagnose().then((p) => setMessage({ bad: false, text: t.diagnosed(p) })).catch((c) => setMessage({ bad: true, text: String(c) }))}>{t.diagnose}</Button>
+          <Diagnose t={t} onDone={(path) => toast({ text: t.diagnosed(path) })} onFailed={failed} />
         </Item>
         <Item label={t.openData}><Button onClick={() => void api.open("data")}>{t.openData}</Button></Item>
       </Group>
@@ -318,18 +320,39 @@ function Updates({ snapshot, t, save }: { snapshot: Snapshot; t: T; save: (chang
   );
 }
 
+/** 收集诊断信息：要几秒，按钮上转着，做完用浮层提示放在哪。 */
+function Diagnose({ t, onDone, onFailed }: { t: T; onDone: (path: string) => void; onFailed: (cause: unknown) => void }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button
+      busy={busy}
+      disabled={busy}
+      onClick={() => {
+        setBusy(true);
+        void api.diagnose().then(onDone, onFailed).finally(() => setBusy(false));
+      }}
+    >
+      {t.diagnose}
+    </Button>
+  );
+}
+
 function Disconnect({ snapshot, t, onClose }: { snapshot: Snapshot; t: T; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<Outcome[]>([]);
+  // 整个没做成（不是某一个 Agent 的问题）：单独说，不挂在哪个 Agent 名下。
+  const [error, setError] = useState<string | null>(null);
   async function go() {
     setBusy(true);
+    setError(null);
     try {
       const outcomes = await api.disconnect(null);
       const bad = outcomes.filter((o) => o.error);
-      if (bad.length) setFailed(bad);
-      else onClose();
+      setFailed(bad);
+      if (!bad.length) onClose();
     } catch (cause) {
-      setFailed([{ agent: "codex", result: "failed", error: String(cause), locked_sessions: null }]);
+      setFailed([]);
+      setError(reason(t, String(cause)));
     } finally {
       setBusy(false);
     }
@@ -337,12 +360,13 @@ function Disconnect({ snapshot, t, onClose }: { snapshot: Snapshot; t: T; onClos
   return (
     <Dialog title={t.disconnect} onClose={onClose} locked={busy}>
       <p>{t.disconnectConfirm}</p>
+      {error && <Notice tone="bad">{error}</Notice>}
       {failed.map((o) => (
         <Notice key={o.agent} tone="bad">{snapshot.agents.find((a) => a.id === o.agent)?.label}：{reason(t, o.error)}</Notice>
       ))}
       <div className="row end">
         <Button kind="quiet" disabled={busy} autoFocus onClick={onClose}>{t.cancel}</Button>
-        <Button kind="danger" busy={busy} onClick={() => void go()}>{busy ? t.disconnecting : failed.length ? t.retry : t.disconnect}</Button>
+        <Button kind="danger" busy={busy} onClick={() => void go()}>{busy ? t.disconnecting : failed.length || error ? t.retry : t.disconnect}</Button>
       </div>
     </Dialog>
   );

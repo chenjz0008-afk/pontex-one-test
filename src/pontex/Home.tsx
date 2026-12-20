@@ -63,7 +63,15 @@ export function Home({ snapshot, t }: { snapshot: Snapshot; t: T }) {
     <section>
       <h1 className="sr-only">{t.homeTitle}</h1>
       <div className="page-head">
-        <span className="summary">{t.summary(installed.length, using.length)}</span>
+        {/* 第一次打开、还在检查：先不报「0 个已安装」（不准），占位条等结果。 */}
+        {snapshot.agents.some((a) => a.install.state === "checking") ? (
+          <span className="summary skeleton-text">
+            <span className="skeleton" aria-hidden />
+            <span className="sr-only">{t.checking}</span>
+          </span>
+        ) : (
+          <span className="summary">{t.summary(installed.length, using.length)}</span>
+        )}
         <span className="agent-actions">
           {missing.length > 1 && <Button kind="plain" onClick={() => install(missing)}>{t.installAll(missing.length)}</Button>}
         </span>
@@ -208,10 +216,18 @@ function Row(props: {
           <AgentIcon id={agent.id} />
           <span className="agent-text">
             <strong>{agent.label}</strong>
-            <small>
-              <span className={`dot ${failed && !cancelled ? "bad" : tone(agent)}`} aria-hidden />
-              {progress && (busy || failed) ? phaseText(t, progress) : statusText(t, agent)}
-            </small>
+            {/* 只有第一次打开（还没有上次的结果）才会在检查：占位条代替一行字，行高不变。 */}
+            {agent.status.code === "checking" && !progress ? (
+              <small className="skeleton-text">
+                <span className="skeleton" aria-hidden />
+                <span className="sr-only">{t.checking}</span>
+              </small>
+            ) : (
+              <small>
+                <span className={`dot ${failed && !cancelled ? "bad" : tone(agent)}`} aria-hidden />
+                {progress && (busy || failed) ? phaseText(t, progress) : statusText(t, agent)}
+              </small>
+            )}
             {progress && busy && progress.phase !== "queued" && <Bar progress={progress} />}
           </span>
         </button>
