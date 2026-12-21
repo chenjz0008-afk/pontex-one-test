@@ -30,6 +30,43 @@ pub fn installed() -> Option<String> {
         .map(|app| info(&app, "CFBundleShortVersionString").unwrap_or_default())
 }
 
+/// 装着的那份 Codex，确认是 OpenAI 原版、没被改过才给出路径（用来带中文界面打开：只对原版动手）。
+/// 不带 `--deep` 的验签约 1.5 秒，已经覆盖整个资源封印（`app.asar` 在里面，改一个字节都通不过）；
+/// 同一份文件只验一次，Codex 更新或被替换（文件时间变了）才重验。
+pub fn genuine() -> Option<PathBuf> {
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+    type Seen = (PathBuf, Vec<Option<SystemTime>>, bool);
+    static CHECKED: Mutex<Option<Seen>> = Mutex::new(None);
+
+    let home = super::super::upstream::home();
+    let app = ["/Applications".into(), home.join("Applications")]
+        .iter()
+        .flat_map(|dir: &PathBuf| ["ChatGPT.app", "Codex.app"].map(|name| dir.join(name)))
+        .find(|app| info(app, "CFBundleIdentifier").as_deref() == Some(BUNDLE_ID))?;
+    let stamp: Vec<Option<SystemTime>> = ["Contents/Info.plist", "Contents/Resources/app.asar", "Contents/_CodeSignature/CodeResources"]
+        .iter()
+        .map(|f| std::fs::metadata(app.join(f)).and_then(|m| m.modified()).ok())
+        .collect();
+    let mut checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((path, seen, ok)) = checked.as_ref() {
+        if *path == app && *seen == stamp {
+            return ok.then_some(app);
+        }
+    }
+    let ok = Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict", "-R"])
+        .arg(requirement())
+        .arg(&app)
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !ok {
+        log::warn!("[PONTEX] {} 不是 OpenAI 原版（签名对不上），不带中文界面", app.display());
+    }
+    *checked = Some((app.clone(), stamp, ok));
+    ok.then_some(app)
+}
+
 /// 读 Info.plist 里的一个字符串。文本格式直接读，二进制格式交给系统的 plutil。
 pub fn info(app: &Path, key: &str) -> Option<String> {
     let plist = app.join("Contents/Info.plist");

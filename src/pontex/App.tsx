@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, onInstall, onLinkUnknown, onSkill, onState, onUpdate, type AgentId, type Pending, type Snapshot, type StatusCode, type View } from "./api";
+import { api, onInstall, onCodexZh, onLinkUnknown, onSkill, onState, onUpdate, type AgentId, type Pending, type Snapshot, type StatusCode, type View } from "./api";
 import { pickLanguage, reason, type T } from "./i18n";
 import { COMMAND } from "./Install";
 import { applyTheme } from "./theme";
@@ -171,6 +171,7 @@ export function App() {
       {snapshot && <UpdatedToast snapshot={snapshot} t={t} />}
       {snapshot && <Announcements snapshot={snapshot} t={t} />}
       <UnknownLinks t={t} onCheck={checkUpdate} />
+      <CodexZhNotice t={t} />
       {showUpdate && snapshot?.update.state === "ready" && (
         <UpdateDialog update={snapshot.update} t={t} onClose={() => setShowUpdate(false)} />
       )}
@@ -286,6 +287,16 @@ function Announcements({ snapshot, t }: { snapshot: Snapshot; t: T }) {
       }
     }
   }, [snapshot, t, toast]);
+  return null;
+}
+
+/** 打开 Codex 后自检发现这一版用不了中文界面：说一次（同一版只说一次，由后台记着）。 */
+function CodexZhNotice({ t }: { t: T }) {
+  const toast = useToast();
+  useEffect(() => {
+    const off = onCodexZh(() => toast({ info: true, text: t.codexZhUnsupported, sub: t.codexZhUnsupportedSub }));
+    return () => void off.then((stop) => stop());
+  }, [t, toast]);
   return null;
 }
 

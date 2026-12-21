@@ -7,6 +7,7 @@ pub mod agents;
 mod autostart;
 mod baseline;
 mod catalog;
+mod codex_zh;
 mod collections;
 mod diagnose;
 mod frame;

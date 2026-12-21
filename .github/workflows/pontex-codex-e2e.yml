@@ -93,6 +93,12 @@ jobs:
         run: |
           exe="$(cat out/test-exe.txt)"
           "$exe" pontex::installer::e2e:: --ignored --nocapture --test-threads=1 --skip another_admin --skip standard_account 2>&1 | tee out/e2e.log
+      - name: Open Codex in Chinese the way One does
+        # 刚装好的 Codex：按 One 的正式路径带中文打开，自检要说「成了」
+        env: { PONTEX_CODEX_ZH_E2E: "1" }
+        run: |
+          set -o pipefail
+          "$(cat out/test-exe.txt)" pontex::codex_zh::tests::real_codex_opens_in_chinese --exact --ignored --nocapture 2>&1 | tee out/codex-zh.log
       - name: Another admin account approves (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

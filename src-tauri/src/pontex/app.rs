@@ -19,7 +19,7 @@ use super::media::{self, Media};
 use super::skills::{self, Installed, Preview, Ready};
 use super::store::{Prefs, Target, Verify};
 use super::upstream::{self, Engine};
-use super::{autostart, catalog, diagnose, frame, mcp, places, toolbox, tray, update, verify};
+use super::{autostart, catalog, codex_zh, diagnose, frame, mcp, places, toolbox, tray, update, verify};
 
 const EVENT_STATE: &str = "px://state";
 /// 上一次报给界面的最大化状态：只在变了时再报。
@@ -106,6 +106,9 @@ impl Runtime {
     }
     pub(crate) fn core(&self) -> Result<Arc<Core>, String> {
         self.started().map_err(|e| e.code.to_string())
+    }
+    pub(crate) fn media(&self) -> Option<Arc<Media>> {
+        self.media.get().cloned()
     }
 }
 
@@ -423,7 +426,17 @@ pub async fn disconnect(app: &AppHandle, agent: Option<AgentId>) -> Result<Vec<O
 #[tauri::command]
 async fn px_set_prefs(app: AppHandle, runtime: State<'_, Runtime>, prefs: Prefs) -> Result<(), String> {
     paint_window(&app, &prefs);
-    runtime.core()?.set_prefs(prefs)?;
+    let core = runtime.core()?;
+    let before = core.prefs();
+    let codex_zh = |p: &Prefs| p.codex_zh && chinese(p);
+    let turned_off = codex_zh(&before) && !codex_zh(&prefs);
+    core.set_prefs(prefs)?;
+    // 不要 Codex 中文界面了：把 One 改过的界面语言改回去（开着的 Codex 下次打开起生效）。
+    if turned_off {
+        if let Err(e) = codex_zh::forget(&core).await {
+            log::warn!("[PONTEX] Codex 中文界面：语言没改回去：{e}");
+        }
+    }
     publish(&app);
     Ok(())
 }
@@ -443,6 +456,18 @@ fn paint_window(app: &AppHandle, prefs: &Prefs) {
 #[tauri::command]
 fn px_autostart(enable: Option<bool>) -> Result<bool, String> {
     autostart::set(enable)
+}
+
+/// 打开 Codex 桌面版（勾了中文界面就带中文）。结果告诉界面要不要说点什么。
+#[tauri::command]
+async fn px_open_codex(app: AppHandle) -> Result<codex_zh::Opened, String> {
+    codex_zh::open(&app).await
+}
+
+/// Codex 开着、是英文：请它退出后带中文重新打开（只有 macOS 做得到）。
+#[tauri::command]
+async fn px_codex_reopen(app: AppHandle) -> Result<codex_zh::Opened, String> {
+    codex_zh::reopen(&app).await
 }
 
 /// 界面只能打开这几个固定的地方，不能传任意地址。
@@ -482,7 +507,6 @@ async fn px_open(app: AppHandle, target: String, agent: Option<AgentId>, query: 
         "runtime-docker" => "https://docs.docker.com/get-started/get-docker/",
         "install" => agent.ok_or("missing agent")?.install_url(),
         "workbuddy" => return upstream::open_workbuddy().await,
-        "codex-app" => return blocking(installer::desktop::open).await?,
         "codex-shortcut" => return blocking(installer::desktop::shortcut).await?,
         "data" => {
             let dir = upstream::device_dir();
@@ -1395,6 +1419,8 @@ fn run_core(app: &AppHandle, core: Arc<Core>) {
     let handle = app.clone();
     // 取后台配置时带上 One 自己的版本号（不是上游引擎的）。
     media::remote::set_version(app.package_info().version.to_string());
+    // 上次带中文打开的 Codex 还开着：重新连上，之后新开的窗口也是中文。
+    codex_zh::resume(app);
     tauri::async_runtime::spawn(async move {
         // 本机媒体 MCP 先起来，第一次检测就能把它配进 Agent。
         if let Some(media) = Media::start(core.clone()).await {
@@ -1586,6 +1612,8 @@ pub fn run() {
             px_set_prefs,
             px_autostart,
             px_open,
+            px_open_codex,
+            px_codex_reopen,
             px_diagnose,
             px_retry,
             px_pending_next,

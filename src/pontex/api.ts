@@ -170,7 +170,12 @@ export interface Prefs {
   theme: "light" | "dark" | null;
   /** 刚装好 Codex 桌面版：在那一行下面提醒一次以后从哪里打开。 */
   codex_app_hint: boolean;
+  /** 从 One 打开 Codex 桌面版时用中文界面（One 是中文界面时才起作用）。 */
+  codex_zh: boolean;
 }
+
+/** 打开 Codex 桌面版的结果：用中文打开了 / 它已经开着、还是英文 / 照原样打开（没开中文界面）。 */
+export type CodexOpened = "chinese" | "already-open" | "plain";
 
 /** PonteX One 自己的更新。 */
 export type SelfUpdate = (
@@ -496,6 +501,10 @@ export const api = {
     invoke<boolean>("px_autostart", { enable }),
   open: (target: string, agent?: AgentId, query?: string) =>
     invoke<void>("px_open", { target, agent: agent ?? null, query: query ?? null }),
+  /** 打开 Codex 桌面版（勾了中文界面就带中文）。 */
+  openCodex: () => invoke<CodexOpened>("px_open_codex"),
+  /** Codex 开着、是英文：请它退出后带中文重新打开（仅 macOS）。 */
+  codexReopen: () => invoke<CodexOpened>("px_codex_reopen"),
   diagnose: () => invoke<string>("px_diagnose"),
   retry: () => invoke<void>("px_retry"),
   /** 取下一个排着的安装请求。 */
@@ -578,6 +587,9 @@ export const onUpdate = (handler: (version: string) => void) =>
   listen<string>("px://update", (event) => handler(event.payload));
 export const onSkill = (handler: () => void) =>
   listen("px://skill", () => handler());
+/** 这一版 Codex 用不了中文界面（打开后自检发现的）。 */
+export const onCodexZh = (handler: () => void) =>
+  listen("px://codex-zh", () => handler());
 export const onLinkUnknown = (handler: () => void) =>
   listen("px://link-unknown", () => handler());
 export const onMaximized = (handler: (maximized: boolean) => void) =>

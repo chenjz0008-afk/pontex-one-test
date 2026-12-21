@@ -47,6 +47,7 @@ export function OpenButton({ agent, t, firstTime, disabled, link }: { agent: Age
   const anchor = useRef<HTMLButtonElement>(null);
   const toast = useToast();
   const kind = opensIn(agent);
+  const openCodex = useOpenCodex(t);
   const close = useCallback(() => {
     setOpen(false);
     anchor.current?.focus();
@@ -56,7 +57,7 @@ export function OpenButton({ agent, t, firstTime, disabled, link }: { agent: Age
   async function openApp() {
     setBusy(true);
     try {
-      await api.open(agent.id === "workbuddy" ? "workbuddy" : "codex-app");
+      await (agent.id === "workbuddy" ? api.open("workbuddy") : openCodex());
     } catch (cause) {
       toast({ bad: true, text: reason(t, String(cause)) });
     } finally {
@@ -347,3 +348,19 @@ function PlusIcon() {
 }
 
 export { isWindows };
+
+/**
+ * 打开 Codex 桌面版。勾了「中文界面」时由 One 带中文打开；Codex 已经开着（英文）就说一声：
+ * macOS 能替用户重新打开（Codex 有任务在跑会先问用户），Windows 只能请用户先退出。正常打开不打扰。
+ */
+export function useOpenCodex(t: T) {
+  const toast = useToast();
+  return useCallback(async () => {
+    if ((await api.openCodex()) !== "already-open") return;
+    toast(
+      isWindows
+        ? { info: true, text: t.codexStillEnglish, sub: t.codexQuitFirst }
+        : { info: true, text: t.codexStillEnglish, sub: t.codexReopenSub, actions: [{ label: t.codexReopen, run: api.codexReopen }] },
+    );
+  }, [t, toast]);
+}

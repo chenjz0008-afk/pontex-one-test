@@ -198,6 +198,30 @@ impl Core {
         self.edit(|store| change(&mut store.media))
     }
 
+    pub fn codex_zh_state(&self) -> super::store::CodexZhState {
+        self.locked().codex_zh.clone()
+    }
+
+    pub fn edit_codex_zh(&self, change: impl FnOnce(&mut super::store::CodexZhState)) -> Result<(), String> {
+        self.edit(|store| change(&mut store.codex_zh))
+    }
+
+    /// 改 Codex 的 `config.toml` 里不归我们管的一项（界面语言）。这个文件要是接入后没人动过，改完照样算没人动过：
+    /// 断开时仍按字节还原，也不会被当成用户改过的现场重新留底。返回有没有写。调用前先拿 `op` 锁。
+    pub fn touch_codex_config(&self, write: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
+        let path = upstream::codex_config();
+        let key = path.display().to_string();
+        let untouched = self.store().agent(AgentId::Codex).applied.get(&key).is_some_and(|recorded| *recorded == live::digest(&path));
+        let wrote = write()?;
+        if wrote && untouched {
+            let digest = live::digest(&path);
+            self.edit(|store| {
+                store.agent_mut(AgentId::Codex).applied.insert(key, digest);
+            })?;
+        }
+        Ok(wrote)
+    }
+
     /// 已经在后台安静地装过的版本。
     pub fn quiet_update(&self) -> Option<String> {
         self.locked().quiet_update.clone()
@@ -771,7 +795,14 @@ impl Core {
     fn refresh_one(&self, id: AgentId, key: &Secret) -> Result<bool, String> {
         let store = self.store();
         let list = (!store.models.is_empty()).then_some(store.models.as_slice());
-        let chosen = store.agent(id).model;
+        let mut chosen = store.agent(id).model;
+        if chosen.is_none() {
+            if let Some(picked) = self.picked_in_agent(id) {
+                // 记下来：One 里显示的主模型和文件一致，以后换默认模型也不动它。
+                self.edit(|store| store.agent_mut(id).model = Some(picked.clone()))?;
+                chosen = Some(picked);
+            }
+        }
         let Some(resolved) = models::resolve(id, list, store.gemini.as_deref(), chosen.as_deref()) else {
             return self.retire_old_models(id, key);
         };
@@ -799,6 +830,21 @@ impl Core {
             }
         }
         Ok(true)
+    }
+
+    /// 用户在 Codex 自己的界面里换过模型（Codex 的模型选择会把 `model` 写进 config.toml，手改也一样）：
+    /// 文件正走 PonteX、模型又和 One 备的那一行不一样，就是用户自己选的。换默认模型时当成用户的选择，不覆盖。
+    fn picked_in_agent(&self, id: AgentId) -> Option<String> {
+        if id != AgentId::Codex {
+            return None;
+        }
+        let Route::Pontex { model: Some(live), .. } = live::read(id) else {
+            return None;
+        };
+        let row = self.engine.row_settings(id, PROVIDER_ID)?;
+        let doc: toml_edit::DocumentMut = row.get("config")?.as_str()?.parse().ok()?;
+        let staged = doc.get("model")?.as_str()?;
+        (live != staged).then_some(live)
     }
 
     /// 这把 Key 用不了新清单里的任何模型。WorkBuddy：One 以前加的模型照样撤掉（新清单不放的就不该

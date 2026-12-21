@@ -253,7 +253,7 @@ fn a_key_without_models_still_connects_and_only_offers_to_switch_once_they_arriv
     assert_eq!(code(&core, AgentId::GeminiCli), Code::Waiting, "没装的：装好再提示");
     assert_eq!(before, configs(), "开通了也不替用户切");
     ok(core.switch(AgentId::Codex, Target::Pontex));
-    assert!(b.read(CODEX).contains("gpt-6-luna"), "切过去用的是开通的模型：{}", b.read(CODEX));
+    assert!(b.read(CODEX).contains("gpt-6.3-astra"), "切过去用的是开通的模型：{}", b.read(CODEX));
 }
 
 #[test]
@@ -603,6 +603,54 @@ fn upgrading_swaps_workbuddys_claude_for_the_gpt_tiers_and_keeps_the_users_own()
     assert!(!core.models_outdated());
     assert!(core.refresh_models(Some(&report())).is_empty());
     assert_eq!(b.read(WB), after);
+}
+
+/// 0.15.3 把 Codex 的默认模型从 GPT-6 Luna 换成最新的 Astra：没自己选过的跟着换，在 One 里或在
+/// Codex 自己的模型选择里选过的不动，Codex 设置里别的内容（包括用户选的界面语言）原样保留。
+#[test]
+#[serial_test::serial]
+fn upgrading_moves_codex_to_astra_unless_the_user_picked_a_model() {
+    for (picked, in_codex) in [(false, false), (true, false), (true, true)] {
+        let b = Box_::new();
+        let core = b.core(&AgentId::ALL);
+        connect(&core, K1);
+        let engine = core.engine();
+        let mut old = engine.row_settings(AgentId::Codex, "pontex-one").unwrap();
+        let config = old["config"].as_str().unwrap().replace("openai/gpt-6.3-astra", "openai/gpt-6-luna");
+        assert!(config.contains("openai/gpt-6-luna"), "{config}");
+        old["config"] = json!(config);
+        engine.put_row(AgentId::Codex, super::templates::row("pontex-one", "PonteX", "custom", old)).unwrap();
+        ok(core.switch(AgentId::Codex, Target::Pontex));
+        if picked && !in_codex {
+            ok(core.set_model(AgentId::Codex, "openai/gpt-6-luna"));
+        }
+        let mut mine = format!("{}\n[desktop]\nlocaleOverride = \"en-US\"\n", b.read(CODEX));
+        if in_codex {
+            // 在 Codex 里换成了 Sol（Codex 写的是 config.toml 顶层的 model）。
+            mine = mine.replace("model = \"openai/gpt-6-luna\"", "model = \"openai/gpt-6.2-sol\"");
+        }
+        b.put(CODEX, &mine);
+        assert!(b.read(CODEX).contains(if in_codex { "gpt-6.2-sol" } else { "gpt-6-luna" }));
+
+        assert!(core.models_outdated());
+        let changed = core.refresh_models(Some(&report()));
+        let now = b.read(CODEX);
+        if in_codex {
+            assert!(now.contains("model = \"openai/gpt-6.2-sol\"") && !now.contains("gpt-6.3-astra"), "{now}");
+            // 记成了用户的选择：切回原生再切回 PonteX，仍是 Sol。
+            ok(core.switch(AgentId::Codex, Target::Native));
+            ok(core.switch(AgentId::Codex, Target::Pontex));
+            assert!(b.read(CODEX).contains("model = \"openai/gpt-6.2-sol\""), "{}", b.read(CODEX));
+        } else if picked {
+            assert!(!changed.contains(&AgentId::Codex), "{changed:?}");
+            assert!(now.contains("gpt-6-luna") && !now.contains("gpt-6.3-astra"), "{now}");
+        } else {
+            assert!(changed.contains(&AgentId::Codex), "{changed:?}");
+            assert!(now.contains("gpt-6.3-astra") && !now.contains("gpt-6-luna"), "{now}");
+        }
+        assert!(now.contains("localeOverride = \"en-US\""), "用户选的界面语言不能丢：{now}");
+        assert!(!core.models_outdated());
+    }
 }
 
 #[test]

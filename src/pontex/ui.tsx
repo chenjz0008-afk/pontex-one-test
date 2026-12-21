@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import markSvg from "@/assets/brand/pontex-mark.svg?raw";
 import wordmarkSvg from "@/assets/brand/pontex-wordmark.svg?raw";
 import oneSvg from "@/assets/brand/pontex-one.svg?raw";
@@ -76,6 +76,8 @@ export interface ToastMessage {
   bad?: boolean;
   undo?: () => void | Promise<unknown>;
   actions?: ToastAction[];
+  /** 只是告知、要读完的两行话：换成「i」图标，点掉才收。 */
+  info?: boolean;
 }
 
 const ToastContext = createContext<(message: ToastMessage) => void>(() => undefined);
@@ -111,7 +113,7 @@ export function ToastProvider({ t, children }: { t: T; children: ReactNode }) {
 function Toast({ item, t, onClose, onFailed }: { item: ToastMessage & { leaving?: boolean }; t: T; onClose: () => void; onFailed: (cause: unknown) => void }) {
   const actions = [...(item.actions ?? []), ...(item.undo ? [{ label: t.undo, run: item.undo }] : [])];
   // 带按钮的多留一会儿，够人看清再点。
-  const life = item.bad ? 0 : actions.length ? 9000 : 4000;
+  const life = item.bad || item.info ? 0 : actions.length ? 9000 : 4000;
   const left = useRef(life);
   const since = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout>>();
@@ -147,8 +149,10 @@ function Toast({ item, t, onClose, onFailed }: { item: ToastMessage & { leaving?
       onFocus={pause}
       onBlur={(event) => !event.currentTarget.contains(event.relatedTarget) && run()}
     >
-      <span className={item.bad ? "ic bad" : "ic ok"} aria-hidden>
-        {item.bad ? (
+      <span className={item.bad ? "ic bad" : item.info ? "ic info" : "ic ok"} aria-hidden>
+        {item.info ? (
+          <svg width="12" height="12" viewBox="0 0 12 12"><circle cx="6" cy="3.1" r=".95" fill="currentColor" /><path d="M6 5.4v3.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+        ) : item.bad ? (
           <svg width="12" height="12" viewBox="0 0 12 12"><path d="M6 3v3.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /><circle cx="6" cy="9" r=".95" fill="currentColor" /></svg>
         ) : (
           <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 6.2l2.3 2.3 4.7-5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
@@ -185,8 +189,59 @@ function Toast({ item, t, onClose, onFailed }: { item: ToastMessage & { leaving?
   );
 }
 
+/**
+ * 一句话说不完的「为什么」：小圆圈 i。鼠标停上去、键盘移上去就显示，点一下钉住；Esc 或点别处收起。
+ * 只放说明，不放操作。`text` 里的换行分段。
+ */
+export function InfoTip({ label, text }: { label: string; text: string }) {
+  const [pinned, setPinned] = useState(false);
+  const [hover, setHover] = useState(false);
+  const [keyboard, setKeyboard] = useState(false);
+  const box = useRef<HTMLSpanElement>(null);
+  const id = useId();
+  const shown = pinned || hover || keyboard;
+  useEffect(() => {
+    if (!pinned) return;
+    const away = (event: PointerEvent) => !box.current?.contains(event.target as Node) && setPinned(false);
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, [pinned]);
+  return (
+    <span className="info-tip" ref={box} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
+      <button
+        type="button"
+        aria-label={label}
+        aria-expanded={shown}
+        aria-describedby={shown ? id : undefined}
+        onClick={() => setPinned(!pinned)}
+        // 只有键盘移上来才算：鼠标点一下也会得到焦点，不然再点一下收不起来。
+        onFocus={(event) => event.currentTarget.matches(":focus-visible") && setKeyboard(true)}
+        onBlur={() => setKeyboard(false)}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || !shown) return;
+          event.stopPropagation();
+          setPinned(false);
+          setHover(false);
+          setKeyboard(false);
+        }}
+      >
+        <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
+          <circle cx="7" cy="7" r="6.1" fill="none" stroke="currentColor" strokeWidth="1.2" />
+          <circle cx="7" cy="4.35" r=".85" fill="currentColor" />
+          <path d="M7 6.4v3.9" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+        </svg>
+      </button>
+      {shown && (
+        <span className="info-pop" role="tooltip" id={id}>
+          {text.split("\n").map((part) => <span key={part}>{part}</span>)}
+        </span>
+      )}
+    </span>
+  );
+}
+
 export function Button(props: {
-  kind?: "primary" | "plain" | "quiet" | "danger";
+  kind?: "primary" | "tonal" | "plain" | "quiet" | "danger";
   disabled?: boolean;
   busy?: boolean;
   autoFocus?: boolean;

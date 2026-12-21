@@ -163,6 +163,11 @@ impl Remote {
         fingerprint.and_then(|fp| self.get(fp)).is_some_and(|cached| cached.body["features"][name].as_bool() == Some(true))
     }
 
+    /// 关停开关：后台明确写了 `false` 才算关（没写、写错一律照常）。给默认开着的功能留一个远程关掉的口子。
+    pub fn switched_off(&self, fingerprint: Option<&str>, name: &str) -> bool {
+        fingerprint.and_then(|fp| self.get(fp)).is_some_and(|cached| cached.body["features"][name].as_bool() == Some(false))
+    }
+
     /// 取一次并落盘。返回下一次该隔多久再取。
     pub async fn refresh(&self, key: &Secret) -> Duration {
         let fingerprint = key.fingerprint();

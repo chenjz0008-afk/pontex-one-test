@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { api, type Agent, type AgentId, type Outcome, type Progress, type Snapshot, type Target } from "./api";
 import { actionText, reason, statusText, timeText, tone, type T } from "./i18n";
 import { active, Bar, cancellable, MirrorCommand, phaseText, useInstaller } from "./Install";
-import { isWindows, OpenButton, opensIn } from "./Launch";
-import { AgentIcon, Button, Dialog, Notice, useToast } from "./ui";
+import { isWindows, OpenButton, opensIn, useOpenCodex } from "./Launch";
+import { AgentIcon, Button, Dialog, InfoTip, Notice, useToast } from "./ui";
 
 export function Home({ snapshot, t }: { snapshot: Snapshot; t: T }) {
   const [open, setOpen] = useState<AgentId | null>(null);
@@ -117,6 +117,8 @@ export function Home({ snapshot, t }: { snapshot: Snapshot; t: T }) {
             onInstall={() => install([agent])}
             ask={(what) => setAsking({ agent, what })}
             hint={agent.id === "codex" && Boolean(agent.app) && snapshot.prefs.codex_app_hint}
+            codexZh={agent.id === "codex" && t.lang === "zh" ? snapshot.prefs.codex_zh : null}
+            setCodexZh={(on) => void api.setPrefs({ ...snapshot.prefs, codex_zh: on }).catch((cause) => toast({ bad: true, text: reason(t, String(cause)) }))}
             onHint={(desktop) => {
               void api.setPrefs({ ...snapshot.prefs, codex_app_hint: false });
               if (desktop)
@@ -174,6 +176,9 @@ function Row(props: {
   hint: boolean;
   /** 收起提醒；`true` 是顺便在桌面放个图标。 */
   onHint: (desktop: boolean) => void;
+  /** Codex 桌面版的「中文界面」勾没勾；不显示这一项时为 null（不是 Codex、One 是英文界面）。 */
+  codexZh: boolean | null;
+  setCodexZh: (on: boolean) => void;
 }) {
   const { agent, t, act, progress } = props;
   const busy = active(progress);
@@ -255,7 +260,7 @@ function Row(props: {
           <Button kind="quiet" onClick={() => props.onHint(false)}>{t.gotIt}</Button>
         </div>
       )}
-      {props.open && <Detail agent={agent} t={t} locked={props.locked || busy} act={act} setModel={props.setModel} ask={props.ask} />}
+      {props.open && <Detail agent={agent} t={t} locked={props.locked || busy} act={act} setModel={props.setModel} ask={props.ask} codexZh={props.codexZh} setCodexZh={props.setCodexZh} />}
     </li>
   );
 }
@@ -291,14 +296,49 @@ function Segment({ agent, t, connected, disabled, onPick }: { agent: Agent; t: T
   );
 }
 
-function Detail({ agent, t, locked, act, setModel, ask }: { agent: Agent; t: T; locked: boolean; act: (work: () => Promise<unknown>) => void; setModel: (model: string) => void; ask: (what: "remove" | "restore") => void }) {
+function Detail({ agent, t, locked, act, setModel, ask, codexZh, setCodexZh }: { agent: Agent; t: T; locked: boolean; act: (work: () => Promise<unknown>) => void; setModel: (model: string) => void; ask: (what: "remove" | "restore") => void; codexZh: boolean | null; setCodexZh: (on: boolean) => void }) {
+  const openCodex = useOpenCodex(t);
+  const [opening, setOpening] = useState(false);
+  const open = () =>
+    act(async () => {
+      setOpening(true);
+      try {
+        return await openCodex();
+      } finally {
+        setOpening(false);
+      }
+    });
   const unusable = agent.install.state === "missing" || agent.install.state === "broken";
   const version = agent.install.state === "installed" ? agent.install.version : null;
   return (
     <div className="detail" id={`detail-${agent.id}`}>
       <dl>
         {version && version !== agent.app && (<><dt>{t.version}</dt><dd>{version}{agent.managed && ` · ${t.managed}`}</dd></>)}
-        {agent.app && (<><dt>{t.appOption}</dt><dd>{agent.app}</dd></>)}
+        {agent.app && (
+          <>
+            <dt>{t.appOption}</dt>
+            {/* 桌面版这一组：版本 → 中文适配 → 打开。先设定、再动手，打开是这一组的落点。 */}
+            <dd className="app-group">
+              {agent.app}
+              {codexZh !== null && (
+                <>
+                  {/* 立即生效的设置一律用开关（和设置页一致）；i 不在 label 里，点它不会拨动开关。 */}
+                  <span className="option-line">
+                    <label className="inline-check">
+                      <input type="checkbox" role="switch" checked={codexZh} aria-describedby="codex-zh-hint" onChange={(event) => setCodexZh(event.target.checked)} />
+                      {t.codexZh}
+                    </label>
+                    <InfoTip label={t.codexZhWhy} text={t.codexZhAbout} />
+                  </span>
+                  <small className="field-hint" id="codex-zh-hint">{t.codexZhHint}</small>
+                </>
+              )}
+              <span className="app-open">
+                <Button kind="tonal" busy={opening} disabled={locked && !opening} onClick={open}>{t.openApp}</Button>
+              </span>
+            </dd>
+          </>
+        )}
         {agent.route.file && (<><dt>{t.location}</dt><dd className="path">{agent.route.file}</dd></>)}
         {agent.options.length > 0 && agent.connected && agent.id !== "workbuddy" && (
           <>
@@ -358,7 +398,6 @@ function Detail({ agent, t, locked, act, setModel, ask }: { agent: Agent; t: T; 
         {agent.connected && (agent.current === "pontex") && (
           <Button kind="plain" disabled={locked} onClick={() => ask("restore")}>{t.restoreOne}</Button>
         )}
-        {agent.app && <Button kind="plain" onClick={() => act(() => api.open("codex-app"))}>{t.openApp}</Button>}
         {agent.app_installable && !unusable && (
           <Button kind="plain" disabled={locked} onClick={() => act(() => api.install([agent.id], true))}>{t.installApp}</Button>
         )}

@@ -314,13 +314,13 @@ mod tests {
             r.all(),
             ["openai/gpt-6.2-sol", "openai/gpt-6.3-astra", "openai/gpt-6.1-terra", "openai/gpt-6-luna"]
         );
-        assert_eq!(resolve(AgentId::Codex, None, None, None).unwrap().main(), "openai/gpt-6-luna");
+        assert_eq!(resolve(AgentId::Codex, None, None, None).unwrap().main(), "openai/gpt-6.3-astra");
     }
 
     #[test]
-    fn only_workbuddy_changed_its_candidates() {
+    fn only_workbuddy_and_codex_changed_their_candidates() {
         for id in AgentId::ALL {
-            let expected = if id == AgentId::Workbuddy { 2 } else { 1 };
+            let expected = if matches!(id, AgentId::Workbuddy | AgentId::Codex) { 2 } else { 1 };
             assert_eq!(manifest(id).revision, expected, "{id:?}");
         }
     }
@@ -331,5 +331,18 @@ mod tests {
         let pick = |c| resolve(AgentId::Codex, Some(&models), None, Some(c)).unwrap();
         assert_eq!(pick("openai/gpt-5.5").main(), "openai/gpt-5.5");
         assert_eq!(pick("openai/gone").main(), "openai/gpt-6-luna");
+    }
+
+    #[test]
+    fn codex_gets_the_newest_astra_then_luna() {
+        assert_eq!(resolve(AgentId::Codex, Some(&catalog()), None, None).unwrap().main(), "openai/gpt-6.3-astra");
+        let mut newer = catalog();
+        newer.extend(list(&["openai/gpt-6.4-astra", "openai/gpt-6.4-astra-pro"]));
+        assert_eq!(resolve(AgentId::Codex, Some(&newer), None, None).unwrap().main(), "openai/gpt-6.4-astra");
+        // 这把 Key 用不了 Astra：退回原来的 Luna，不会落到 gpt-oss 这类。
+        let no_astra = list(&["openai/gpt-6-luna", "openai/gpt-oss-120b", "openai/gpt-6.2-sol"]);
+        assert_eq!(resolve(AgentId::Codex, Some(&no_astra), None, None).unwrap().main(), "openai/gpt-6-luna");
+        // 用户自己选过的照旧。
+        assert_eq!(resolve(AgentId::Codex, Some(&catalog()), None, Some("openai/gpt-6.2-sol")).unwrap().main(), "openai/gpt-6.2-sol");
     }
 }

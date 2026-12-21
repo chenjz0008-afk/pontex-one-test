@@ -270,6 +270,9 @@ pub fn installed() -> Option<String> {
     None
 }
 
+#[cfg(target_os = "macos")]
+pub use super::desktop_mac::genuine;
+
 /// 这台电脑能不能装桌面版。
 pub fn supported(platform: Platform) -> bool {
     Kind::of(platform).is_some()

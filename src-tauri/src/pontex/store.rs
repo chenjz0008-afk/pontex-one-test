@@ -33,6 +33,19 @@ pub struct Store {
     /// 已经在后台安静地装过哪个版本（见 `update::can_install_quietly`）。没装上的同一个版本不再安静地试，改成弹窗问。
     pub quiet_update: Option<String>,
     pub media: MediaState,
+    pub codex_zh: CodexZhState,
+}
+
+/// Codex 桌面版中文界面（`codex_zh` 模块）的本机状态。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodexZhState {
+    /// Codex 设置里原来没选界面语言，One 替用户填上了中文（`[desktop] localeOverride`）。取消勾选时只撤掉这一项。
+    pub wrote: bool,
+    /// 最近一次带调试端口打开 Codex 用的端口：One 重开后据此重新连上还开着的那个 Codex。
+    pub port: Option<u16>,
+    /// 已经提示过「用不了」的 Codex 桌面版版本：同一版不再提示（照样试），Codex 更新后再说。
+    pub unsupported: Option<String>,
 }
 
 /// 媒体 MCP（`media` 模块）的本机状态。
@@ -135,6 +148,8 @@ pub struct Prefs {
     pub theme: Option<String>,
     /// 刚由我们装好 Codex 桌面版：在那一行下面提醒一次以后从哪里打开。
     pub codex_app_hint: bool,
+    /// 从 One 打开 Codex 桌面版时用中文界面（One 是中文界面时才起作用）。默认开。
+    pub codex_zh: bool,
 }
 
 impl Default for Prefs {
@@ -153,6 +168,7 @@ impl Default for Prefs {
             last_version: None,
             theme: None,
             codex_app_hint: false,
+            codex_zh: true,
         }
     }
 }

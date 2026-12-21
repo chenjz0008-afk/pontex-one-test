@@ -145,6 +145,11 @@ impl Media {
         self.remote.feature(self.fingerprint().as_deref(), name)
     }
 
+    /// 后台把某个默认开着的功能明确关掉了（比如 Codex 中文界面出问题时）。没写、没连 Key 一律当没关。
+    pub fn switched_off(&self, name: &str) -> bool {
+        self.remote.switched_off(self.fingerprint().as_deref(), name)
+    }
+
     /// 测试用：马上取一次后台配置。
     #[cfg(test)]
     pub async fn refresh_config(&self) -> Option<std::time::Duration> {
