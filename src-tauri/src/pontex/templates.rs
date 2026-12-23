@@ -17,7 +17,7 @@ pub fn build(id: AgentId, key: &Secret, models: &Resolved, catalog: &[ModelInfo]
     let settings = match id {
         AgentId::ClaudeCode => claude(key, models),
         AgentId::Codex => codex(key, models),
-        AgentId::GeminiCli => gemini(key, models),
+        AgentId::GeminiCli => gemini(key, models, catalog),
         AgentId::GrokBuild => grok(key, models),
         AgentId::Workbuddy => workbuddy(key, models, catalog),
     };
@@ -64,12 +64,35 @@ fn codex(key: &Secret, models: &Resolved) -> Value {
     json!({ "auth": { "OPENAI_API_KEY": key.expose() }, "config": doc.to_string() })
 }
 
-fn gemini(key: &Secret, models: &Resolved) -> Value {
+/// 模型写不带厂商前缀的短名（`gemini-3.1-pro-preview`）：Gemini CLI 只认 `gemini-` 开头的是
+/// Gemini 3，带着 `google/` 会退回旧版工具说明、不开高思考（0.74.1 实测）。中台按短名也能找到，
+/// 只有目录里别家也有同名模型时才写全名，免得中台回「对上不止一个」。
+fn gemini(key: &Secret, models: &Resolved, catalog: &[ModelInfo]) -> Value {
+    let id = models.main();
+    let short = super::tune::gemini_short(id);
+    let clash = catalog.iter().any(|m| {
+        m.id != id && (m.id.rsplit('/').next() == Some(short) || m.aliases.iter().any(|a| a == short))
+    });
     json!({ "env": {
         "GOOGLE_GEMINI_BASE_URL": API_ORIGIN,
         "GEMINI_API_KEY": key.expose(),
-        "GEMINI_MODEL": models.main(),
+        "GEMINI_MODEL": if clash { id } else { short },
     }})
+}
+
+/// Grok 的模型列表、底栏里显示的名字：`x-ai/grok-4.7` → `Grok 4.7`。
+fn grok_label(id: &str) -> String {
+    let name = id.rsplit('/').next().unwrap_or(id);
+    name.split('-')
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn grok(key: &Secret, models: &Resolved) -> Value {
@@ -81,9 +104,11 @@ fn grok(key: &Secret, models: &Resolved) -> Value {
     let mut table = Table::new();
     table["model"] = value(id);
     table["base_url"] = value(format!("{API_ORIGIN}/v1"));
-    table["name"] = value(DISPLAY);
+    table["name"] = value(grok_label(id));
     table["api_key"] = value(key.expose());
     table["api_backend"] = value("responses");
+    // 联网搜索交给中台执行（Responses 的 `web_search`）；`models.web_search` 由 `tune` 指过来。
+    table["supports_backend_search"] = value(true);
     table["context_window"] = value(models.context.unwrap_or(FALLBACK_CONTEXT) as i64);
     let mut profiles = Table::new();
     profiles.set_implicit(true);
@@ -145,6 +170,27 @@ mod tests {
         let env = claude(&key, &resolved("a/b"))["env"].clone();
         assert_eq!(env.as_object().unwrap().len(), 7);
         assert!(env.get("ANTHROPIC_API_KEY").is_none());
+    }
+
+    #[test]
+    fn gemini_writes_the_short_name_unless_another_vendor_has_it() {
+        let key = super::super::key::parse("px-AbCdEfGhIjKl").unwrap();
+        let info = |id: &str| ModelInfo { id: id.into(), aliases: vec![], modality: Some("text".into()), context_length: None };
+        let main = resolved("google/gemini-3.1-pro-preview");
+        let env = gemini(&key, &main, &[info("google/gemini-3.1-pro-preview")])["env"].clone();
+        assert_eq!(env["GEMINI_MODEL"], "gemini-3.1-pro-preview");
+        let env = gemini(&key, &main, &[info("google/gemini-3.1-pro-preview"), info("other/gemini-3.1-pro-preview")])["env"].clone();
+        assert_eq!(env["GEMINI_MODEL"], "google/gemini-3.1-pro-preview");
+    }
+
+    #[test]
+    fn grok_shows_the_model_name_and_searches_through_pontex() {
+        assert_eq!(grok_label("x-ai/grok-4.7"), "Grok 4.7");
+        let key = super::super::key::parse("px-AbCdEfGhIjKl").unwrap();
+        let text = build(AgentId::GrokBuild, &key, &resolved("x-ai/grok-4.7"), &[]).settings["config"].as_str().unwrap().to_string();
+        let doc: DocumentMut = text.parse().unwrap();
+        assert_eq!(doc["model"]["x-ai/grok-4.7"]["name"].as_str(), Some("Grok 4.7"));
+        assert_eq!(doc["model"]["x-ai/grok-4.7"]["supports_backend_search"].as_bool(), Some(true));
     }
 
     #[test]

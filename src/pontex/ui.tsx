@@ -345,3 +345,18 @@ export function Dialog({ title, onClose, locked, children }: { title: string; on
     </dialog>
   );
 }
+
+/** 一个按钮把整段话复制走（给管理员的说明不用摊开在界面上）。 */
+export function CopyButton({ text, label, done }: { text: string; label: string; done: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <Button kind="plain" onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => undefined)}>
+      {copied ? done : label}
+    </Button>
+  );
+}

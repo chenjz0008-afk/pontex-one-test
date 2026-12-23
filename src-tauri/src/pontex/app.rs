@@ -305,6 +305,10 @@ async fn px_refresh(app: AppHandle, force: bool, runtime: State<'_, Runtime>) ->
     if recent && !force {
         publish(&app);
     } else {
+        if force {
+            // 用户点了「重新检查」（比如刚在控制台给 Key 开了渠道）：模型也马上查，不等间隔。
+            *lock(&runtime.last_model_check) = None;
+        }
         refresh_with(&app, &core, if force { &AgentId::ALL } else { &[] }).await;
         if force {
             let (app, core) = (app.clone(), core.clone());
@@ -461,7 +465,11 @@ fn px_autostart(enable: Option<bool>) -> Result<bool, String> {
 /// 打开 Codex 桌面版（勾了中文界面就带中文）。结果告诉界面要不要说点什么。
 #[tauri::command]
 async fn px_open_codex(app: AppHandle) -> Result<codex_zh::Opened, String> {
-    codex_zh::open(&app).await
+    let opened = codex_zh::open(&app).await?;
+    if let Ok(core) = app.state::<Runtime>().core() {
+        core.note_open(AgentId::Codex);
+    }
+    Ok(opened)
 }
 
 /// Codex 开着、是英文：请它退出后带中文重新打开（只有 macOS 做得到）。
@@ -506,7 +514,13 @@ async fn px_open(app: AppHandle, target: String, agent: Option<AgentId>, query: 
         "runtime-uv" => "https://docs.astral.sh/uv/getting-started/installation/",
         "runtime-docker" => "https://docs.docker.com/get-started/get-docker/",
         "install" => agent.ok_or("missing agent")?.install_url(),
-        "workbuddy" => return upstream::open_workbuddy().await,
+        "workbuddy" => {
+            upstream::open_workbuddy().await?;
+            if let Ok(core) = app.state::<Runtime>().core() {
+                core.note_open(AgentId::Workbuddy);
+            }
+            return Ok(());
+        }
         "codex-shortcut" => return blocking(installer::desktop::shortcut).await?,
         "data" => {
             let dir = upstream::device_dir();
@@ -563,6 +577,7 @@ pub async fn launch(app: &AppHandle, agent: AgentId, path: String) -> Result<(),
     let prefs = core.prefs();
     let (open_folder, terminal) = (prefs.open_folder, prefs.terminal.clone());
     blocking(move || places::launch(agent, std::path::Path::new(&path), open_folder, terminal.as_deref())).await??;
+    core.note_open(agent);
     if !prefs.launched_once {
         core.set_prefs(Prefs { launched_once: true, ..prefs })?;
     }
@@ -1560,7 +1575,10 @@ pub fn run() {
                 show_main(&handle);
             }
             if let Ok(installer) = Installer::system() {
-                std::thread::spawn(move || installer.layout.sweep());
+                std::thread::spawn(move || {
+                    installer.layout.sweep();
+                    installer.refresh_shims();
+                });
             }
             if let Some(core) = core {
                 run_core(&handle, core);

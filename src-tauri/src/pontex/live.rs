@@ -191,7 +191,8 @@ fn read_gemini() -> Result<Route, PathBuf> {
         return Ok(match host_of(base) {
             Some(host) if host == API_HOST => Route::Pontex {
                 key_hint: key.map(key_hint),
-                model: get("GEMINI_MODEL").map(str::to_string),
+                // One 写的是短名（见 `templates::gemini`），对外一律用中台的规范名。
+                model: get("GEMINI_MODEL").map(|m| if m.contains('/') { m.to_string() } else { format!("google/{m}") }),
             },
             Some(host) if host.ends_with(".googleapis.com") => Route::OfficialKey {
                 via: "API Key".into(),

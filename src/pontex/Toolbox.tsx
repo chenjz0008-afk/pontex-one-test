@@ -8,7 +8,7 @@ import { pasteHint, StartLine } from "./Collection";
 import { OpenButton, opensIn } from "./Launch";
 import { fillHole, holes, isLocal, named, PRESETS, recognize, risks, runtimeOf, target, type Draft, type Server } from "./mcpPaste";
 import { ALL, arrange, groupKey, marks, nameOf, OTHER, skillKey, summaryOf, UNSORTED, type Entry, type Member, type Section, type Sort } from "./skillList";
-import { AgentGlyph, Button, Copyable, Dialog, MARK_TILE, Notice, useToast } from "./ui";
+import { AgentGlyph, Button, Copyable, CopyButton, Dialog, MARK_TILE, Notice, useToast } from "./ui";
 import githubLogo from "@/icons/extracted/github.svg";
 import playwrightLogo from "@/assets/brand/playwright-logo.svg";
 
@@ -452,11 +452,11 @@ export function Toolbox({
     // 第二行：能用时是它在做什么 / 连到哪；不能用时直接说怎么了。
     const sub =
       h.state === "login"
-        ? { cls: "warn", text: t.mcpNeedLogin }
+        ? { cls: "warn", text: t.mcpNeedLogin, how: open !== mcp.id ? t.howToLogin : undefined }
         : h.state === "failed"
           ? { cls: "bad", text: t.mcpWhy[h.why ?? "command"] }
           : builtin && missing.length
-            ? { cls: "", text: t.mediaMissingShort(missingNames) }
+            ? { cls: "", text: t.mediaMissingShort(missingNames), how: open !== mcp.id ? t.howToEnable : undefined }
             : { cls: builtin ? "" : "path", text: builtin ? t.mediaMcpShort : target(mcp.server) };
     return (
       <li key={mcp.id} className={fresh.includes(mcp.id) ? "fresh" : undefined}>
@@ -468,7 +468,11 @@ export function Toolbox({
                 <span className={`dot ${tone}`} title={h.again ? `${t.health[h.state]} · ${t.rechecking}` : t.health[h.state]} aria-hidden />
                 {builtin ? t.mediaMcp : mcp.name}
               </strong>
-              <small className={sub.cls || undefined}>{sub.text}</small>
+              <small className={sub.cls || undefined}>
+                {sub.text}
+                {/* 怎么办：收起时像链接一样提示能点开；展开后说明就在下面，不再重复。 */}
+                {"how" in sub && sub.how && <> · <span className="inline-link">{sub.how}</span></>}
+              </small>
             </span>
           </button>
           <div className="agent-actions">{toggles("mcp", mcp.id, mcp.on, data.mcp_agents)}</div>
@@ -1557,21 +1561,6 @@ function McpDialog(props: {
         )}
       </div>
     </Dialog>
-  );
-}
-
-/** 一个按钮把整段话复制走（给管理员的说明不用摊开在界面上）。 */
-function CopyButton({ text, label, done }: { text: string; label: string; done: string }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(timer);
-  }, [copied]);
-  return (
-    <Button kind="plain" onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => undefined)}>
-      {copied ? done : label}
-    </Button>
   );
 }
 

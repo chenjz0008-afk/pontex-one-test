@@ -114,7 +114,11 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
         <button type="button" className="link" onClick={() => void api.open("key")}>
           {t.keyHelp} →
         </button>
-        <p id="px-key-note" className="note"><LockGlyph />{t.keyStored}</p>
+        {/* 两行各自居中；锁挂在第一行文字左边，不占位置，文字本身是真正居中的。 */}
+        <p id="px-key-note" className="note">
+          <span className="note-line"><span className="note-first"><LockGlyph />{t.keyStored[0]}</span></span>
+          <span className="note-line">{t.keyStored[1]}</span>
+        </p>
         <ul className="supported" aria-label={t.planTitle}>
           {snapshot.agents.map((agent) => (
             <li key={agent.id}><AgentIcon id={agent.id} />{agent.label}</li>
@@ -155,7 +159,10 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
                   <span className="agent-text">
                     <strong>
                       {agent.label}
-                      {step.report.missing.includes(agent.id) && <span className="tag wait">{t.waitModel}</span>}
+                      {/* Gemini CLI 只差 Key 开通：选的时候不打标签，接入后在结果页和 Agent 页说怎么开通。 */}
+                      {step.report.missing.includes(agent.id) && !(agent.id === "gemini-cli" && step.report.gemini_channel) && (
+                        <span className="tag wait">{t.waitModel}</span>
+                      )}
                     </strong>
                     <small>{nowText(t, agent, picked.has(agent.id))}</small>
                   </span>
@@ -202,7 +209,7 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
           const ready = agent.status.code === "ready";
           const text =
             now && (busy || failed) ? phaseText(t, now)
-            : late ? statusText(t, agent)
+            : late || agent.status.detail === "GEMINI_CHANNEL" ? statusText(t, agent)
             : outcomeText(t, outcome);
           const bad = Boolean(outcome.error) || (failed && now?.error !== "INSTALL_CANCELLED") || (late && agent.status.code === "failed");
           return (
@@ -237,7 +244,9 @@ export function Connect({ snapshot, t, onDone }: { snapshot: Snapshot; t: T; onD
 
 /** 这把 Key 的额度、模型：没额度照常配置；哪几个 Agent 还没开通模型，照常接入、照常装，开通后提醒切换。 */
 function ModelsNotice({ report, snapshot, t }: { report: KeyReport; snapshot: Snapshot; t: T }) {
-  const names = snapshot.agents.filter((a) => report.missing.includes(a.id)).map((a) => a.label);
+  // Gemini CLI 只差 Key 开通（模型有，Gemini CLI 用不了）：这里不说，接入后在结果页和 Agent 页说怎么开通。
+  const skip = (id: string) => id === "gemini-cli" && report.gemini_channel;
+  const names = snapshot.agents.filter((a) => report.missing.includes(a.id) && !skip(a.id)).map((a) => a.label);
   if (!report.listed && report.reason !== "NO_MODELS") return <Notice tone="warn">{t.quotaNotice}</Notice>;
   if (!names.length) return null;
   const all = report.reason === "NO_MODELS" || names.length === snapshot.agents.length;

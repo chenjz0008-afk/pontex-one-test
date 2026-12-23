@@ -85,6 +85,8 @@ pub struct KeyReport {
     pub gemini: Option<Vec<String>>,
     /// 这把 Key 现在没有能用模型的 Agent：照常接入，开通后自动接上。
     pub missing: Vec<AgentId>,
+    /// 有 Gemini 模型，但没有 Gemini CLI 能用的渠道（要在控制台给这把 Key 勾上「Google Gemini」）。
+    pub gemini_channel: bool,
 }
 
 impl KeyReport {
@@ -130,6 +132,7 @@ pub async fn check(key: &Secret) -> KeyReport {
         models: Vec::new(),
         gemini: None,
         missing: Vec::new(),
+        gemini_channel: false,
     };
     let url = format!("{}/v1/models", api_origin());
     let sent = match client_for(&url) {
@@ -176,6 +179,11 @@ pub async fn check(key: &Secret) -> KeyReport {
     }
     if report.listed {
         report.gemini = gemini_models(key).await;
+        if let Some(native) = report.gemini.as_deref() {
+            let gemini = |m: &&ModelInfo| m.is_text() && m.id.starts_with("google/gemini-") && !m.id.contains("embedding");
+            report.gemini_channel = report.models.iter().filter(gemini).count() > 0
+                && !report.models.iter().filter(gemini).any(|m| native.contains(&m.id));
+        }
     }
     if report.usable {
         report.missing = AgentId::ALL

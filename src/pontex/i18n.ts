@@ -26,7 +26,8 @@ const zh = {
   next: "下一步",
   verifying: "正在验证…",
   // 只在「本机配置，」后换行（空格用不断行空格，第一个逗号后加 U+2060），两行意思各自完整，不会把「Agent」甩到行首。
-  keyStored: "Key\u00a0只发往\u00a0api.ponte-x.com，\u2060并写进所选\u00a0Agent\u00a0的本机配置，以便关闭本软件后继续使用。",
+  /** 输入 Key 页底下的两行：按意思分好行，每行都放得下（不靠浏览器自动折行：macOS 15 的 WebKit 不支持均衡折行）。 */
+  keyStored: ["Key 只发给 api.ponte-x.com", "存在这台电脑上，关掉 One 后 Agent 照常能用"] as [string, string],
   planTitle: "选择要接入的 Agent",
   planLead: "可以随时切回原来的配置。",
   planBuiltin: "勾选的 Agent 会同时启用 PonteX 媒体生成，在 AI 工具箱里可以单独开关。",
@@ -35,7 +36,7 @@ const zh = {
   planNowPontex: "已启用 PonteX",
   planNowOther: (name: string) => `${name} → PonteX，可随时切回`,
   planNowOtherKept: (name: string) => name,
-  planNowMissing: "未安装，装好后一点就能切到 PonteX",
+  planNowMissing: "未安装",
   planNowBroken: "配置文件有语法错误，不会改动",
   planNowWb: "添加 PonteX 模型，不改其他模型",
   planVerifyNote: "接入后会用每个 Agent 的主模型各发一次最小请求来确认可用，产生极少量用量。",
@@ -74,7 +75,7 @@ const zh = {
   copy: "复制",
   copied: "已复制",
   dismiss: "关闭",
-  officialOffline: "Google 已于 2026-06-18 停止为个人账号提供 Gemini CLI 服务，原生需要付费 Key 或企业授权。",
+  officialOffline: "个人 Google 账号已不能登录 Gemini CLI，切到 PonteX 就能继续用。",
   lockedSessions: (n: number) => `Codex 会把切换前的 ${n} 个会话设为只读，切回去后恢复。`,
   coexist: "检测到 CC Switch。两个软件管理同一份 Agent 配置，以最后一次操作为准。",
   gotIt: "知道了",
@@ -105,7 +106,7 @@ const zh = {
   skillFetching: (v: string) => `来自 PonteX Skills · 版本 ${v}，正在下载并校验…`,
   skillSection: "技能",
   skillEmpty: "还没有安装技能",
-  skillEmptyHint: "在 PonteX Skills 网站上点「安装」，会回到这里确认。",
+  skillEmptyHint: "在 PonteX Skills 网站上点「安装」后，会回到这里确认。",
   skillBrowse: "浏览技能",
   skillManage: "管理已装技能",
   skillUsage: "把正在运行的 Agent 彻底关闭、再重新打开后生效。可以在「AI 工具箱 → 技能」里启用或停用。",
@@ -122,7 +123,7 @@ const zh = {
   skillPick: "请选择 Agent",
   skillAllCurrent: "已经装好最新版，不用再装。",
   skillDone: "安装完成",
-  skillDoneBody: (title: string, v: string) => `「${title}」（版本 ${v}）已安装到：`,
+  skillDoneBody: (title: string, v: string) => `「${title}」${v} 版已安装到：`,
   skillFailed: "有 Agent 没有装上",
   skillBackup: "您改过的旧版本已备份，点「设置 › 打开本地文件」能找到。",
   skillRemove: "移除",
@@ -158,7 +159,7 @@ const zh = {
   cliOption: "命令行",
   cliDesc: (v: string, size: string) => `在终端里使用 · ${v} · 约占 ${size}`,
   appShared: "两个版本读同一份配置，装哪个都会自动接入 PonteX。",
-  appWhere: (dir: string) => `装到「应用程序」：${dir}`,
+  appWhere: (dir: string) => `装到「应用程序」文件夹：${dir}`,
   appWhereWindows: "装成 Windows 应用（开始菜单里叫 ChatGPT）",
   appSafe: "官方源和镜像并行下载，核对 OpenAI 的官方签名后才安装；之后由它自己更新。",
   appAdmin: "安装时 Windows 会请您确认一次：Codex 自带一个后台安全服务，系统规定装服务要管理员同意。",
@@ -256,16 +257,16 @@ const zh = {
   consoleAction: "去控制台",
   mediaMcpNote: "PonteX 内置，让 Agent 出图、出视频、语音转文字、配音、配乐，成品自动存到本地。接入 PonteX 的 Agent 会自动启用；没接入的也可以点它的图标手动启用，不想用就点掉。",
   abilityNames: { image: "出图", video: "出视频", transcription: "语音转文字", speech: "配音", music: "配乐" } as Record<string, string>,
-  mediaMissingShort: (names: string) => `${names}还没开通 · 点开看怎么开通`,
+  mediaMissingShort: (names: string) => `${names}还没开通`,
   mediaMissing: (names: string, key: string) =>
-    `这把 Key（${key}）还没开通${names}。请企业的所有者或管理员在 PonteX 控制台「开发 → API 密钥」里编辑这把 Key，在「可用资源渠道」里勾上对应的渠道，或者一个都不勾（表示不限制）。保存后马上能用，不用重开 Agent。`,
+    `这把 Key（${key}）还没开通${names}。请企业的所有者或管理员在 PonteX 控制台「开发 → API 密钥」里编辑这把 Key，在「可用资源渠道」里勾上对应的渠道，或者一个都不勾，表示不限制。保存后马上能用，不用重开 Agent。`,
   mediaAdminText: (names: string, key: string) =>
-    `请帮我在 PonteX 控制台「开发 → API 密钥」里编辑 ${key} 开头的那把 Key：在「可用资源渠道」里勾上能用${names}的渠道，或者一个都不勾（表示不限制），保存后马上生效。`,
+    `请帮我在 PonteX 控制台「开发 → API 密钥」里编辑 ${key} 开头的那把 Key：在「可用资源渠道」里勾上能用${names}的渠道，或者一个都不勾，表示不限制。保存后马上生效。`,
   mediaCopyForAdmin: "复制给管理员",
   mediaOpenConsole: "打开控制台",
   mediaEnabled: (names: string) => `${names}已开通，Agent 现在就能用`,
   importedNotice: (n: number) => `已读入各 Agent 里现有的 ${n} 个 MCP，原配置没动。`,
-  noSkills: "还没有技能。在 PonteX Skills 网站上点「安装」，就会出现在这里。",
+  noSkills: "还没有技能。在 PonteX Skills 网站上点「安装」后就会出现在这里。",
   noAgentsYet: "先在 Agent 页装一个 Agent，再来这里启用。",
   toggleTip: (agent: string, on: boolean) => `${agent} · ${on ? "已启用" : "未启用"}`,
   toggleFailed: (agent: string) => `启用到 ${agent} 失败`,
@@ -287,7 +288,8 @@ const zh = {
   noMcps: "还没有。MCP 能让 Agent 多会几件事，比如管 GitHub、操作浏览器。",
   mcpNote: "图标亮着 = 已在这个 Agent 里启用，点一下就启用或停用。名字前的点：绿色能用，黄色要先登录，红色连不上，点开那一行看怎么办。",
   mediaMcpShort: "出图、出视频、转文字、配音、配乐，成品存到本地",
-  mcpNeedLogin: "要先登录 · 点开看怎么登",
+  mcpNeedLogin: "要先登录",
+  howToLogin: "怎么登录",
   mcpWhy: {
     node: "这台电脑还没装 Node.js，它要用",
     uv: "这台电脑还没装 uv，它要用",
@@ -345,7 +347,7 @@ const zh = {
   mcpEditJson: "直接改 JSON",
   mcpJsonBad: "JSON 格式不对",
   mcpExists: "已存在",
-  mcpRisky: (what: string) => `这条配置会读您电脑上的环境变量，或者在您电脑上运行命令（${what}）。确认来源可信再加。`,
+  mcpRisky: (what: string) => `这条配置会读您电脑上的环境变量，或者在您电脑上运行命令：${what}。确认来源可信再加。`,
   keyEnabled: "已启用",
   keyChange: "更换",
   keyChangeTitle: "更换 API Key",
@@ -399,18 +401,29 @@ const zh = {
   themes: { auto: "跟随系统", light: "浅色", dark: "深色" } as Record<"auto" | "light" | "dark", string>,
   systemSection: "系统",
   // 没开通模型、准备好了可以切
-  modelsMissing: (names: string) => `Key 有效。${names} 的模型还没开通，照常接入、照常安装就行；开通后会提醒您，一点就能切到 PonteX。`,
-  modelsNone: "Key 有效，但还没开通任何模型。照常接入、照常安装就行；开通后会提醒您，一点就能切到 PonteX。",
+  modelsMissing: (names: string) => `Key 有效，但 ${names} 的模型还没开通。可以照常接入和安装，开通后会提醒您。`,
+  modelsNone: "Key 有效，但还没开通任何模型。可以照常接入和安装，开通后会提醒您。",
   openModels: "去开通",
   waitModel: "等模型开通",
   noModelHint: "这把 Key 还没开通它能用的模型",
+  // 模型有，Gemini CLI 用不了（这把 Key 没勾「Google Gemini」）。对用户只说「还没开通 Gemini CLI」，不讲渠道。
+  geminiOffHint: "这把 Key 还没开通 Gemini CLI",
+  /** 行收起时跟在「还没开通」后面，样子像链接（整行都能点开）；展开后不显示。 */
+  howToEnable: "怎么开通",
+  /** 状态行已经说了「还没开通」时，说明只讲怎么办；没装（状态行只写「未安装」）时前面补一句。 */
+  geminiOffHow: (key: string, restate: boolean) =>
+    `${restate ? "这把 Key 还没开通 Gemini CLI。" : ""}需要企业的所有者或管理员在 PonteX 控制台「开发 → API 密钥」里，给 ${key} 开头的这把 Key 勾上「Google\u00a0Gemini」并保存，再点重新检测。`,
+  geminiOffAdmin: (key: string) =>
+    `麻烦在 PonteX 控制台「开发 → API 密钥」里，给 ${key} 开头的那把 Key 勾上「Google Gemini」并保存，我要用 Gemini CLI。谢谢。`,
+  geminiOffStill: "还没开通。控制台保存后，稍等一会儿再试。",
+  geminiOffDone: "Gemini CLI 已开通，可以切到 PonteX 了",
   switchToPontex: "切到 PonteX",
   readyTitle: (name: string) => `${name} 可以切到 PonteX 了`,
   readyInstalled: (name: string) => `${name} 装好了，可以切到 PonteX`,
   // 装好了
   installedTitle: (name: string) => `${name} 装好了`,
   agentUpdated: (name: string, version: string) => `${name} 已更新到 ${version}`,
-  installedSub: (command: string) => `新开一个终端，输入 ${command} 就能用；也可以在这里点「打开」。`,
+  installedSub: (command: string) => `新开一个终端，输入 ${command} 就能用；也可以点这里的「打开」按钮。`,
   appInstalled: "Codex 桌面版装好了",
   codexHint: (windows: boolean): string =>
     windows
@@ -514,7 +527,7 @@ const zh = {
   viewChanges: "查看更新内容",
   removeSuite: "移除套件",
   removeSkill: "移除技能",
-  removeTitle: (name: string) => `移除「${name}」？`,
+  removeTitle: (name: string) => `要移除「${name}」吗？`,
   removeWill: (names: string[]) => `将删除 ${names.length} 个技能：${names.join("、")}。`,
   removeWillOne: (agents: string) => `将从 ${agents} 中删除这个技能。`,
   removeKeepShared: (names: string[], suites: string[]) => `${names.join("、")}仍在${suites.map((x) => `「${x}」`).join("")}中使用，会保留。`,
@@ -552,7 +565,7 @@ const en: Dict = {
   keyHelp: "No key yet? See how to create one",
   next: "Next",
   verifying: "Verifying…",
-  keyStored: "Your key is sent only to api.ponte-x.com and stored locally for the agents you choose, so they work after this\u00a0app\u00a0closes.",
+  keyStored: ["Your key goes only to api.ponte-x.com.", "It stays on this computer. Agents keep working after One closes."],
   planTitle: "Choose agents to connect",
   planLead: "You can go back to your previous setup at any time.",
   planBuiltin: "Ticked agents also get PonteX Media, which you can switch on or off per agent in the AI Toolbox.",
@@ -561,7 +574,7 @@ const en: Dict = {
   planNowPontex: "Using PonteX",
   planNowOther: (name) => `${name} → PonteX, switch back any time`,
   planNowOtherKept: (name) => name,
-  planNowMissing: "Not installed, connects once installed",
+  planNowMissing: "Not installed",
   planNowBroken: "Config file has a syntax error and won't be touched",
   planNowWb: "Adds PonteX models, keeps the rest",
   planVerifyNote: "After connecting, one minimal request per agent confirms its main model works. This uses a tiny amount of credit.",
@@ -599,7 +612,7 @@ const en: Dict = {
   copy: "Copy",
   copied: "Copied",
   dismiss: "Dismiss",
-  officialOffline: "Google ended Gemini CLI for personal accounts on 2026-06-18. Native needs a paid key or an enterprise licence.",
+  officialOffline: "Personal Google accounts can no longer sign in to Gemini CLI. Switch to PonteX to keep using it.",
   lockedSessions: (n) => `Codex makes ${n} earlier session(s) read-only until you switch back.`,
   coexist: "CC Switch found. Both apps manage the same agent config; the last action wins.",
   gotIt: "Got it",
@@ -753,7 +766,7 @@ const en: Dict = {
   launchedSub: (windows) =>
     windows
       ? "The terminal window is open. Don't see it? Click the flashing icon on the taskbar."
-      : "The terminal window is in front — just type what you want done",
+      : "The terminal window is in front. Just type what you want done.",
   dirNames: { Documents: "Documents", Desktop: "Desktop", Downloads: "Downloads" },
   skillsTab: "Skills",
   mcpTab: "MCP",
@@ -780,14 +793,14 @@ const en: Dict = {
   consoleAction: "Open console",
   mediaMcpNote: "Built into PonteX: lets your agents make images and videos, transcribe speech, and make voiceovers and music, saved to your computer. Agents connected to PonteX get it automatically; for any other agent, switch its icon on yourself. Switch an icon off to keep it out.",
   abilityNames: { image: "images", video: "video", transcription: "transcription", speech: "voiceover", music: "music" },
-  mediaMissingShort: (names) => `${names.charAt(0).toUpperCase()}${names.slice(1)} not enabled yet · open to see how`,
+  mediaMissingShort: (names) => `${names.charAt(0).toUpperCase()}${names.slice(1)} not enabled yet`,
   mediaMissing: (names, key) =>
-    `This key (${key}) doesn't have ${names} enabled yet. Ask an owner or admin of your organization to edit this key under Developers → API keys in the PonteX console, and tick the matching channels in Available channels — or tick none, which means no restriction. It works as soon as it's saved; no need to restart your agent.`,
+    `This key (${key}) doesn't have ${names} enabled yet. Ask an owner or admin of your organization to edit this key under Developers → API keys in the PonteX console, and tick the matching channels in Available channels, or tick none for no restriction. It works as soon as it's saved; no need to restart your agent.`,
   mediaAdminText: (names, key) =>
     `Could you edit the API key starting with ${key} under Developers → API keys in the PonteX console? In Available channels, tick the channels that offer ${names}, or tick none (no restriction). It takes effect as soon as it's saved.`,
   mediaCopyForAdmin: "Copy for admin",
   mediaOpenConsole: "Open console",
-  mediaEnabled: (names) => `${names.charAt(0).toUpperCase()}${names.slice(1)} enabled — your agents can use it now`,
+  mediaEnabled: (names) => `${names.charAt(0).toUpperCase()}${names.slice(1)} enabled. Your agents can use it now.`,
   importedNotice: (n) => `Read ${n} existing MCP server${n === 1 ? "" : "s"} from your agents. Their configs were not changed.`,
   noSkills: "No skills yet. Click “Install” on the PonteX Skills site and they show up here.",
   noAgentsYet: "Install an agent on the Agents tab first, then enable things here.",
@@ -809,9 +822,10 @@ const en: Dict = {
   mcpBuiltin: "Built into PonteX",
   mcpMine: "Your MCP servers",
   noMcps: "None yet. MCP servers teach your agents new skills, like working with GitHub or driving a browser.",
-  mcpNote: "A lit icon means the server is enabled in that agent; click to switch. Dot before the name: green works, yellow needs sign-in, red can't connect — open the row to see what to do.",
+  mcpNote: "A lit icon means the server is enabled in that agent; click to switch. Dot before the name: green works, yellow needs sign-in, red can't connect. Open the row to see what to do.",
   mediaMcpShort: "Images, video, transcripts, voiceover and music, saved to your computer",
-  mcpNeedLogin: "Needs sign-in · open to see how",
+  mcpNeedLogin: "Needs sign-in",
+  howToLogin: "How to sign in",
   mcpWhy: {
     node: "Node.js isn't installed on this computer, and it needs it",
     uv: "uv isn't installed on this computer, and it needs it",
@@ -873,7 +887,7 @@ const en: Dict = {
   keyEnabled: "Enabled",
   keyChange: "Change",
   keyChangeTitle: "Change API key",
-  keyPaste: "Paste the new key — it's checked automatically",
+  keyPaste: "Paste the new key. It's checked automatically.",
   keyGet: "Get a key in the console",
   keyValid: "✓ Valid",
   keyWillApply: (names) => (names ? `Saving applies it to ${names}` : "Agents connected to PonteX will use it"),
@@ -920,11 +934,19 @@ const en: Dict = {
   appearance: "Appearance",
   themes: { auto: "System", light: "Light", dark: "Dark" },
   systemSection: "System",
-  modelsMissing: (names) => `The key is valid. Models for ${names} aren't enabled yet — connect and install as usual; we'll tell you when you can switch to PonteX.`,
-  modelsNone: "The key is valid but has no models enabled yet. Connect and install as usual; we'll tell you when you can switch to PonteX.",
+  modelsMissing: (names) => `The key is valid, but models for ${names} aren't enabled yet. You can connect and install as usual; we'll let you know once they are.`,
+  modelsNone: "The key is valid, but no models are enabled yet. You can connect and install as usual; we'll let you know once they are.",
   openModels: "Enable models",
   waitModel: "Waiting for models",
   noModelHint: "This key has no model this agent can use yet",
+  geminiOffHint: "This key hasn't enabled Gemini CLI yet",
+  howToEnable: "How to enable",
+  geminiOffHow: (key, restate) =>
+    `${restate ? "This key hasn't enabled Gemini CLI yet. " : ""}An owner or admin of your organization needs to tick “Google\u00a0Gemini” for the key starting with ${key}, under Developers → API keys in the PonteX console. Then click “Check again”.`,
+  geminiOffAdmin: (key) =>
+    `Could you tick “Google Gemini” for the key starting with ${key}, under Developers → API keys in the PonteX console? I need it for Gemini CLI. Thanks.`,
+  geminiOffStill: "Not enabled yet. Give it a moment after saving in the console, then try again.",
+  geminiOffDone: "Gemini CLI is enabled. You can switch to PonteX now.",
   switchToPontex: "Switch to PonteX",
   readyTitle: (name) => `${name} can switch to PonteX now`,
   readyInstalled: (name) => `${name} is installed and can switch to PonteX`,
@@ -938,7 +960,7 @@ const en: Dict = {
       : "To use Codex later, click Open in PonteX. It's also in Apps in the Dock.",
   desktopIcon: "Add icon to desktop",
   desktopIconDone: "Added a Codex icon to your desktop",
-  downloadedKept: "Already downloaded — no need to download again",
+  downloadedKept: "Already downloaded, no need to download it again",
   collectionTitle: "Skill collection",
   collectionReading: "Reading the collection…",
   collectionCount: (n, flow) => (flow ? `${n} skills, in order` : `${n} skills`),
@@ -951,7 +973,7 @@ const en: Dict = {
   collectionOptional: "Optional",
   collectionSkip: "Installed, up to date",
   collectionDisabled: "Turned off · checking it reinstalls and turns it on",
-  collectionUnverified: (agent) => `Not tried on ${agent} yet — you may need to try it yourself`,
+  collectionUnverified: (agent) => `Not tried on ${agent} yet. You may need to try it yourself.`,
   collectionUnverifiedShort: "untested",
   collectionScripts: (n) => `Runs ${n} script${n === 1 ? "" : "s"} on your computer`,
   collectionDone: "Installed",
@@ -983,14 +1005,14 @@ const en: Dict = {
   searchNone: (q: string): string => `Nothing matches "${q}"`,
   searchSite: "Search the skill library",
   searchClear: "Clear",
-  collectionPartlyOn: (agent) => `Partly on in ${agent} — click to turn all on`,
+  collectionPartlyOn: (agent) => `Partly on in ${agent}. Click to turn all on.`,
   collectionNotInstalled: "Not installed",
   collectionOptionalMissing: "Optional · not installed",
   collectionToggled: (agent, on, title) => `${on ? "Turned on" : "Turned off"} “${title}” in ${agent}`,
   collectionPartOf: (title, step) => (step ? `It's step ${step} of “${title}”` : `It's part of “${title}”`),
   collectionInstallAll: "Install the whole suite",
   collectionTogether: (n, flow) => (flow ? `${n} skills, in order, installed together` : `${n} skills, installed together`),
-  collectionRequired: "Required — can't be left out",
+  collectionRequired: "Required, can't be left out",
   collectionFollows: (agent, on) => `${agent} · ${on ? "enabled" : "not enabled"} · turns on and off with the suite`,
   collectionOffer: "Works well with",
   collectionOfferNote: "The suite works without it",
@@ -1007,7 +1029,7 @@ const en: Dict = {
   updatedAll: (groups, skills, only) =>
     only ? `Updated “${only}”` : `Updated ${[groups ? `${groups} suite${groups === 1 ? "" : "s"}` : "", skills ? `${skills} skill${skills === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ")}`,
   updateFailed: (names) => `Couldn't update ${names}. Try it again on its own later.`,
-  updateNeedsLook: (title) => `This update to “${title}” adds skills — have a look before installing.`,
+  updateNeedsLook: (title) => `This update to “${title}” adds skills. Have a look before installing.`,
   missingSkills: (names) => (names.length > 2 ? `${names.length} skills missing` : `Missing ${names.map((n) => `“${n}”`).join(", ")}`),
   mediaNeeded: (agents) => `Turn on “PonteX Media” in ${agents}`,
   mediaTurnOn: "Turn on",
@@ -1059,10 +1081,10 @@ const REASONS: Record<string, [string, string]> = {
   KEY_FORMAT: ["请输入 px- 开头的 API Key。", "Enter an API key that starts with px-."],
   FOLDER_NAME_EMPTY: ["给文件夹起个名字。", "Give the folder a name."],
   FOLDER_NAME_CHARS: ["名字里不能有 \\ / : * ? \" < > | 这些符号。", "The name can't contain \\ / : * ? \" < > |."],
-  FOLDER_NAME_DOT: ["名字不能以 . 开头（会变成隐藏文件夹）。", "The name can't start with a dot (it would be hidden)."],
+  FOLDER_NAME_DOT: ["名字不能以 . 开头，那样会变成隐藏文件夹。", "The name can't start with a dot (it would be hidden)."],
   FOLDER_NAME_LONG: ["名字太长了，短一点。", "That name is too long."],
   FOLDER_EXISTS: ["这里已经有同名的文件夹了，换个名字，或者返回直接打开它。", "A folder with that name is already there. Pick another name, or go back and open it."],
-  FOLDER_MISSING: ["这个文件夹不在了，可能被删掉或移走了。", "That folder is gone — it may have been deleted or moved."],
+  FOLDER_MISSING: ["这个文件夹不在了，可能被删掉或移走了。", "That folder is gone. It may have been deleted or moved."],
   NOT_A_CLI: ["这个 Agent 不在终端里用。", "This agent doesn't run in a terminal."],
   SKILL_MISSING: ["找不到这个技能的文件了。", "This skill's files are missing."],
   MCP_NAME_EMPTY: ["给它起个名字。", "Give it a name."],
@@ -1070,7 +1092,7 @@ const REASONS: Record<string, [string, string]> = {
   UPDATE_BUSY_INSTALLING: ["正在安装 Agent，装完再更新。", "An agent is being installed. Update once it's done."],
   UPDATE_BUSY_SWITCHING: ["正在切换，稍等几秒再更新。", "A switch is in progress. Try again in a few seconds."],
   UPDATE_NOT_READY: ["新版本还没下好，稍等一下。", "The new version isn't downloaded yet."],
-  PROVISIONING_KEY_NOT_FOR_INFERENCE: ["这是管理密钥（pxp-），请改用 px- 开头的 API Key。", "This is a provisioning key (pxp-). Use an API key that starts with px-."],
+  PROVISIONING_KEY_NOT_FOR_INFERENCE: ["这是 pxp- 开头的管理密钥，请改用 px- 开头的 API Key。", "This is a provisioning key (pxp-). Use an API key that starts with px-."],
   API_KEY_REQUIRED: ["请输入 Key。", "Enter a key."],
   INVALID_API_KEY: ["Key 不正确，或已轮换失效。", "The key is wrong, or it was rotated and has expired."],
   API_KEY_REVOKED: ["这把 Key 已被吊销。", "This key has been revoked."],
@@ -1105,9 +1127,9 @@ const REASONS: Record<string, [string, string]> = {
   INSTALL_UNSUPPORTED: ["这台电脑的系统暂不支持自动安装。", "Automatic install isn't supported on this system."],
   INSTALL_BUSY: ["正在安装，装完再移除。", "Still installing. Remove it after that finishes."],
   INSTALL_CONFLICT: ["几个下载源给出的同一版本对不上，为安全起见没有安装，请稍后再试。", "Sources disagree about the same version. Nothing was installed for safety; try again later."],
-  INSTALL_OLD_OS: ["这台电脑的系统版本太旧，装不了 Codex 桌面版（macOS 需 13 以上，Windows 需 10 的 2004 版以上），可以改装命令行版。", "This system is too old for the Codex desktop app (macOS 13+ or Windows 10 2004+). The command line works."],
+  INSTALL_OLD_OS: ["这台电脑的系统版本太旧，装不了 Codex 桌面版：macOS 要 13 以上，Windows 要 10 的 2004 版以上。可以改装命令行版。", "This system is too old for the Codex desktop app (macOS 13+ or Windows 10 2004+). The command line works."],
   INSTALL_APP_TAKEN: ["「应用程序」里已经有一个叫 ChatGPT 的其他应用，为免覆盖没有安装。请先把它移走或改名。", "Another app named ChatGPT is already in Applications. It wasn't overwritten; move or rename it first."],
-  INSTALL_DENIED: ["Windows 的确认框里没有点「是」，没有安装。安装包已经下好，再点一次不用重新下载。", "The Windows prompt wasn't approved, so nothing was installed. The download is kept — trying again won't download it again."],
+  INSTALL_DENIED: ["Windows 的确认框里要点「是」才能安装。安装包已经下好，再点一次不用重新下载。", "The Windows prompt wasn't approved, so nothing was installed. The download is kept, so trying again won't download it again."],
   COLLECTION_NOT_FOUND: ["网站上没有这个套件，可能已经改名或下架。", "This collection isn't on the site any more."],
   COLLECTION_BAD_MANIFEST: ["套件清单不完整，没有安装。请稍后再试。", "The collection list is incomplete, so nothing was installed. Try again later."],
   COLLECTION_NOT_READY: ["请重新打开安装窗口再试一次。", "Open the install window again and retry."],
@@ -1147,7 +1169,7 @@ export function reason(t: T, code: string | null | undefined): string {
   // 没收录的错误代码（全大写加下划线）：不把代码直接甩给用户；代码留在括号里，方便报给我们。
   // 已经是一句话的（后端写好的中文说明、系统原话）照原样显示。
   if (/^[A-Z][A-Z0-9_]{2,}$/.test(code))
-    return t.lang === "zh" ? `出了点问题，没有完成（${code}）。可以再试一次；还不行的话，在设置里导出诊断信息发给我们。` : `Something went wrong and it didn't finish (${code}). Try again; if it keeps happening, export diagnostics in Settings and send them to us.`;
+    return t.lang === "zh" ? `出了点问题，没有完成，错误码 ${code}。可以再试一次；还不行的话，在设置里导出诊断信息发给我们。` : `Something went wrong and it didn't finish (${code}). Try again; if it keeps happening, export diagnostics in Settings and send them to us.`;
   return code;
 }
 
@@ -1160,11 +1182,12 @@ export function statusText(t: T, agent: Agent): string {
     case "not-installed":
       return z ? "未安装" : "Not installed";
     case "waiting":
-      return z ? "未安装 · 装好后一点就能切到 PonteX" : "Not installed · ready to switch to PonteX once installed";
+      return z ? "未安装" : "Not installed";
     case "no-model":
-      return agent.install.state === "installed"
-        ? z ? "等模型开通 · 开通后提醒您切换" : "Waiting for models · we'll tell you when you can switch"
-        : z ? "未安装 · 等模型开通" : "Not installed · waiting for models";
+      // 没装的只说「未安装」：先装，装好再说别的。
+      if (agent.install.state !== "installed") return z ? "未安装" : "Not installed";
+      if (detail === "GEMINI_CHANNEL") return t.geminiOffHint;
+      return z ? "等模型开通 · 开通后提醒您切换" : "Waiting for models · we'll tell you when you can switch";
     case "ready":
       return z ? "可以切到 PonteX 了" : "Ready to switch to PonteX";
     case "broken":
@@ -1230,6 +1253,8 @@ export const list = (t: T, names: string[]) => names.join(t.lang === "zh" ? "、
 export type Tone = "ok" | "idle" | "ready" | "warn" | "bad";
 
 export function tone(agent: Agent): Tone {
+  // 没装的只写「未安装」，点也一律是灰的：先装，装好再提醒别的。
+  if (agent.status.code === "no-model" && agent.install.state !== "installed") return "idle";
   switch (agent.status.code) {
     case "verified":
     case "added":
@@ -1263,7 +1288,7 @@ export function outcomeText(t: T, outcome: Outcome): string {
     case "staged":
       return z ? "未改动" : "Left as is";
     case "waiting":
-      return z ? "装好后一点就能切到 PonteX" : "Ready to switch once installed";
+      return z ? "未安装" : "Not installed";
     case "no-model":
       return z ? "等模型开通 · 开通后提醒您切换" : "Waiting for models · we'll tell you when you can switch";
     default:

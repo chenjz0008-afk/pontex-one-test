@@ -21,6 +21,7 @@ use super::overrides::{self, Override};
 use super::status::{self, Status};
 use super::store::{AgentState, MediaState, Prefs, Store, Target, Verify};
 use super::templates;
+use super::tune;
 use super::upstream::{self, Engine};
 
 pub struct Core {
@@ -83,6 +84,8 @@ pub struct AgentView {
     pub app: Option<String>,
     /// Codex 桌面版：这台电脑能装、还没装。
     pub app_installable: bool,
+    /// 常用程度：最近从 One 打开的次数，越近越算数（14 天折一半）。界面拿它排序。
+    pub usage: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -415,7 +418,7 @@ impl Core {
             .get(&id)
             .cloned()
             .unwrap_or_default();
-        let status = status::derive(&status::Facts {
+        let mut status = status::derive(&status::Facts {
             id,
             install: &install,
             route: &route,
@@ -423,6 +426,10 @@ impl Core {
             overrides: &found,
             key_hint: store.key_hint.as_deref(),
         });
+        // Gemini 模型这把 Key 有，只是没有 Gemini CLI 能用的渠道：说清楚去哪里开，别说成「没开通模型」。
+        if status.code == status::Code::NoModel && id == AgentId::GeminiCli && gemini_channel_missing(store) {
+            status.detail = Some(GEMINI_CHANNEL.into());
+        }
         let previous = match (&state.previous, &route) {
             (_, Route::Other { name }) => Some(name.clone()),
             (Some(kept), _) => match &kept.route {
@@ -457,6 +464,7 @@ impl Core {
             update: self.update(id),
             app: app.clone(),
             app_installable: app.is_none() && id == AgentId::Codex && super::installer::app_supported(),
+            usage: usage(store.opens.get(&id).map(Vec::as_slice).unwrap_or_default(), chrono::Utc::now().timestamp()),
             install,
             route,
         }
@@ -577,6 +585,8 @@ impl Core {
         if !live::read(id).is_pontex() {
             return Err("NOT_EFFECTIVE".into());
         }
+        // 在记下文件哈希之前写：哈希里要包含这几项，否则下次会当成用户改过。
+        self.tune(id);
         self.record(id, Some(Target::Pontex))?;
         Ok(locked)
     }
@@ -601,11 +611,66 @@ impl Core {
         if let Some(kept) = &kept {
             baseline::restore_key_fields(&self.engine, id, kept, purge)?;
         }
+        // 放在引擎之后：文件没人动过时引擎按字节还原，这几项随原文件一起没了；还原不了的再逐项撤。
+        self.untune(id);
         if live::read(id).is_pontex() {
             return Err("NOT_EFFECTIVE".into());
         }
         self.record(id, Some(target))?;
         Ok(locked)
+    }
+
+    /// 从 One 打开了一次这个 Agent（终端里启动、打开桌面版）。只留最近的 30 次。
+    pub fn note_open(&self, id: AgentId) {
+        let now = chrono::Utc::now().timestamp();
+        if let Err(error) = self.edit(|store| {
+            let list = store.opens.entry(id).or_default();
+            list.push(now);
+            let extra = list.len().saturating_sub(KEEP_OPENS);
+            list.drain(..extra);
+        }) {
+            log::warn!("[PONTEX] 记不下打开次数: {error}");
+        }
+    }
+
+    /// 走 PonteX 时另写的几项（见 `tune`）。写不进去不挡切换：Agent 照样能用，只是少了这些照顾。
+    fn tune(&self, id: AgentId) {
+        if !matches!(id, AgentId::GeminiCli | AgentId::GrokBuild) {
+            return;
+        }
+        let Route::Pontex { model: Some(main), .. } = live::read(id) else {
+            return;
+        };
+        let store = self.store();
+        let ctx = tune::Ctx {
+            main: &main,
+            native: store.gemini.as_deref(),
+            managed: super::installer::layout::Layout::new(upstream::device_dir()).managed(id).is_some(),
+        };
+        let before = store.agent(id).tuned;
+        match tune::apply(id, &ctx, before.as_ref()) {
+            Ok(kept) => {
+                if let Err(error) = self.edit(|store| store.agent_mut(id).tuned = kept) {
+                    log::warn!("[PONTEX] 记不下 {} 另写的设置: {error}", id.key());
+                }
+            }
+            Err(error) => log::warn!("[PONTEX] {} 另写的设置没写进去: {error}", id.key()),
+        }
+    }
+
+    /// 撤掉 One 另写的、用户没改过的几项。撤不掉（比如文件被改坏）也照常切走。
+    fn untune(&self, id: AgentId) {
+        let Some(before) = self.store().agent(id).tuned else {
+            return;
+        };
+        match tune::remove(id, &before) {
+            Ok(()) => {
+                if let Err(error) = self.edit(|store| store.agent_mut(id).tuned = None) {
+                    log::warn!("[PONTEX] 记不下 {} 已撤的设置: {error}", id.key());
+                }
+            }
+            Err(error) => log::warn!("[PONTEX] 撤 {} 另写的设置失败: {error}", id.key()),
+        }
     }
 
     fn finish(&self, id: AgentId, result: &'static str, done: Result<Option<usize>, String>) -> Outcome {
@@ -1053,3 +1118,35 @@ fn forget_backups() {
 }
 
 pub type Shared = Arc<Core>;
+
+
+/// 每个 Agent 记几次打开：再多也只是把很久以前的加进来，几乎不影响排序。
+const KEEP_OPENS: usize = 30;
+/// 多少天前的一次打开只算一半。两周：换着用一阵子就能排上来，偶尔一天没用不掉下去。
+const HALF_LIFE_DAYS: f64 = 14.0;
+
+/// 常用程度：每次打开按「过了几个半衰期」折算后相加（和 Firefox 的 frecency 同一个思路）。
+pub fn usage(opens: &[i64], now: i64) -> f64 {
+    opens
+        .iter()
+        .map(|at| {
+            let days = (now - at).max(0) as f64 / 86_400.0;
+            0.5_f64.powf(days / HALF_LIFE_DAYS)
+        })
+        .sum()
+}
+
+/// `Status.detail` 和 `KeyReport.reason` 里的说法：这把 Key 的 Gemini 模型没有 Gemini CLI 能用的渠道。
+pub const GEMINI_CHANNEL: &str = "GEMINI_CHANNEL";
+
+/// 目录里有 Gemini 的文本模型，Gemini 原生入口却一个都调不了（查到了原生列表才算数）。
+pub fn gemini_channel_missing(store: &Store) -> bool {
+    let Some(native) = store.gemini.as_deref() else {
+        return false;
+    };
+    let has_gemini = store
+        .models
+        .iter()
+        .any(|m| m.is_text() && m.id.starts_with("google/gemini-") && !m.id.contains("embedding"));
+    has_gemini && !store.models.iter().any(|m| native.contains(&m.id) && m.id.starts_with("google/gemini-"))
+}

@@ -241,6 +241,30 @@ mod tests {
     }
 
     #[test]
+    fn gemini_picks_the_newest_flash_then_the_pro() {
+        let ids = [
+            "google/gemini-3-flash-preview", "google/gemini-3.1-flash-lite", "google/gemini-3.1-pro-preview",
+            "google/gemini-3.1-pro-preview-customtools", "google/gemini-3.5-flash", "google/gemini-3.7-flash",
+            "google/gemini-3.8-flash", "google/gemini-3.5-flash-lite", "google/gemini-4-argon",
+            "google/gemini-robotics-er-2-preview",
+        ];
+        let models = list(&ids);
+        let native: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+        // 中档里最新的：Flash 取版本最高的，不取 -lite、-preview。
+        let r = resolve(AgentId::GeminiCli, Some(&models), Some(&native), None).unwrap();
+        assert_eq!(r.main(), "google/gemini-3.8-flash");
+        // 没有 Flash：用 Gemini CLI 调过的 Pro，不用 Gemini 4。
+        let no_flash: Vec<String> = native.iter().filter(|id| !id.contains("flash")).cloned().collect();
+        let r = resolve(AgentId::GeminiCli, Some(&models), Some(&no_flash), None).unwrap();
+        assert_eq!(r.main(), "google/gemini-3.1-pro-preview");
+        // 用户在 One 里选的照旧。
+        let r = resolve(AgentId::GeminiCli, Some(&models), Some(&native), Some("google/gemini-4-argon")).unwrap();
+        assert_eq!(r.main(), "google/gemini-4-argon");
+        // 没拿到列表（没有额度）：按默认写。
+        assert_eq!(resolve(AgentId::GeminiCli, None, None, None).unwrap().main(), "google/gemini-3.8-flash");
+    }
+
+    #[test]
     fn gemini_only_uses_natively_callable_models() {
         let models = list(&["google/gemini-3.5-pro", "google/gemini-3.5-flash"]);
         let native = vec!["google/gemini-3.5-flash".to_string()];
@@ -318,9 +342,9 @@ mod tests {
     }
 
     #[test]
-    fn only_workbuddy_and_codex_changed_their_candidates() {
+    fn only_workbuddy_codex_and_gemini_changed_their_candidates() {
         for id in AgentId::ALL {
-            let expected = if matches!(id, AgentId::Workbuddy | AgentId::Codex) { 2 } else { 1 };
+            let expected = if matches!(id, AgentId::Workbuddy | AgentId::Codex | AgentId::GeminiCli) { 2 } else { 1 };
             assert_eq!(manifest(id).revision, expected, "{id:?}");
         }
     }

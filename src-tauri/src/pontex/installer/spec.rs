@@ -109,7 +109,8 @@ pub const SPECS: [Spec; 4] = [
         meta: "@xai-official/grok",
         floor: (1, 0, 80),
         tested: "1.0.92",
-        env: &[],
+        // 更新由 One 管：Grok 自己更新会在 One 管不到的地方再放一份（1.0.116 启动就去查）。
+        env: &[("GROK_DISABLE_AUTOUPDATER", "1")],
     },
 ];
 

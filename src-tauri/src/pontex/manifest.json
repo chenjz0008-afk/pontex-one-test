@@ -19,7 +19,8 @@
     },
     "gemini-cli": {
       "protocol": "gemini",
-      "roles": { "main": { "prefer": ["google/gemini-3.5-pro", "google/gemini-3.5-flash", "google/gemini-3.5-flash-lite"], "family": ["google/gemini-"] } }
+      "revision": 2,
+      "roles": { "main": { "prefer": [], "default": "google/gemini-3.8-flash", "family": ["google/gemini-*-flash", "google/gemini-*-pro", "google/gemini-*-pro-preview", "google/gemini-"] } }
     },
     "grok-build": {
       "protocol": "responses",

@@ -361,6 +361,29 @@ impl Installer {
         Ok(())
     }
 
+    /// 已经装好的，启动脚本按这一版 One 的写法重写（比如新加了环境变量）。不用 Node 的才重写：
+    /// 用 Node 的脚本里写着装的时候那个 Node 的位置，换成这一版的可能还没下载。
+    pub fn refresh_shims(&self) {
+        let windows = self.platform.windows();
+        let lock = self.layout.lock();
+        for spec in spec::SPECS.iter() {
+            let Some(installed) = lock.tools.get(&spec.id).filter(|t| t.entry.is_file()) else {
+                continue;
+            };
+            if spec.artifact(self.platform, &installed.version).is_none_or(|a| a.node) {
+                continue;
+            }
+            let shim = self.layout.shim(spec, windows);
+            let text = layout::shim_text(windows, spec, &self.layout.bin(), None, &installed.entry);
+            if std::fs::read_to_string(&shim).ok().as_deref() == Some(text.as_str()) {
+                continue;
+            }
+            if let Err(error) = self.write_shim(spec, None, &installed.entry) {
+                log::warn!("[PONTEX] 重写 {} 的启动脚本失败: {error}", spec.command);
+            }
+        }
+    }
+
     fn write_shim(&self, spec: &Spec, node: Option<&Path>, entry: &Path) -> Result<(), String> {
         let windows = self.platform.windows();
         let bin = self.layout.bin();

@@ -34,6 +34,8 @@ pub struct Store {
     pub quiet_update: Option<String>,
     pub media: MediaState,
     pub codex_zh: CodexZhState,
+    /// 每个 Agent 最近几次从 One 打开的时间（Unix 秒，新的在后）。Agent 页按常用程度排序用，只存在这台电脑上。
+    pub opens: BTreeMap<AgentId, Vec<i64>>,
 }
 
 /// Codex 桌面版中文界面（`codex_zh` 模块）的本机状态。
@@ -102,6 +104,8 @@ pub struct AgentState {
     pub no_model: bool,
     /// 最近一次失败，成功后清掉。
     pub error: Option<String>,
+    /// One 在关键字段之外另写的几项（Gemini CLI、Grok），切走时撤掉。见 `tune`。
+    pub tuned: Option<super::tune::Tuned>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

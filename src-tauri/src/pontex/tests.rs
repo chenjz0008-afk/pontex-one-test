@@ -108,6 +108,7 @@ fn report() -> KeyReport {
         models,
         gemini: Some(vec!["google/gemini-3.5-flash".into()]),
         missing: Vec::new(),
+        gemini_channel: false,
     }
 }
 
@@ -482,6 +483,68 @@ fn disconnect_keeps_what_the_user_changed_meanwhile() {
     assert_eq!(doc["model"].as_str(), Some("gpt-5.5"));
     assert!(doc.get("model_providers").is_none(), "{doc}");
     assert!(b.read(CODEX).contains("# mine"));
+}
+
+#[test]
+#[serial_test::serial]
+fn gemini_and_grok_get_the_pontex_extras_and_lose_them_on_the_way_back() {
+    let b = Box_::new();
+    user_with_official_keys(&b);
+    let (gset, grok) = (b.read(GSET), b.read(GROK));
+    let core = b.core(&AgentId::ALL);
+    connect(&core, K1);
+    // Gemini：短名；Key 没有的内置名字改指到它有的；联网搜索指到最新的 Flash。
+    assert!(b.read(GENV).contains("GEMINI_MODEL=gemini-3.5-flash"), "{}", b.read(GENV));
+    let set = json_of(&b.read(GSET));
+    let list = set.pointer("/modelConfigs/customOverrides").and_then(Value::as_array).cloned().unwrap_or_default();
+    let to = |from: &str| {
+        list.iter()
+            .find(|e| e.pointer("/match/model") == Some(&json!(from)))
+            .and_then(|e| e.pointer("/modelConfig/model"))
+            .cloned()
+    };
+    assert_eq!(to("web-search"), Some(json!("gemini-3.5-flash")));
+    assert_eq!(to("gemini-3-pro-preview"), Some(json!("gemini-3.5-flash")));
+    assert_eq!(to("gemini-3.5-flash"), None, "Key 有的不改指");
+    assert_eq!(set.pointer("/ui/theme"), Some(&json!("x")), "用户自己的设置不动");
+    // 不是 One 装的：不关它自己的更新。
+    assert!(set.get("general").is_none(), "{set}");
+    // Grok：显示模型名、联网搜索走中台、只列中台的模型、不去 x.ai 拉设置。
+    let doc: toml_edit::DocumentMut = b.read(GROK).parse().unwrap();
+    assert_eq!(doc["models"]["web_search"].as_str(), Some("x-ai/grok-4.7"));
+    assert_eq!(doc["features"]["remote_fetch"].as_bool(), Some(false));
+    assert_eq!(doc["model"]["x-ai/grok-4.7"]["name"].as_str(), Some("Grok 4.7"));
+    assert_eq!(doc["model"]["x-ai/grok-4.7"]["supports_backend_search"].as_bool(), Some(true));
+    assert_eq!(doc["theme"].as_str(), Some("dark"), "用户自己的设置不动");
+    // 切回原生：One 另写的几项撤掉。
+    ok(core.switch(AgentId::GeminiCli, Target::Native));
+    ok(core.switch(AgentId::GrokBuild, Target::Native));
+    let set = json_of(&b.read(GSET));
+    assert!(set.get("modelConfigs").is_none(), "{set}");
+    let doc: toml_edit::DocumentMut = b.read(GROK).parse().unwrap();
+    assert!(doc.get("features").is_none() && doc["models"].get("web_search").is_none(), "{doc}");
+    // 再切回 PonteX、再断开：和接入前一字不差。
+    ok(core.switch(AgentId::GeminiCli, Target::Pontex));
+    ok(core.switch(AgentId::GrokBuild, Target::Pontex));
+    for outcome in core.disconnect(None) {
+        ok(outcome);
+    }
+    assert_eq!(b.read(GSET), gset);
+    assert_eq!(b.read(GROK), grok);
+}
+
+#[test]
+#[serial_test::serial]
+fn gemini_without_a_native_channel_says_which_channel_to_add() {
+    let b = Box_::new();
+    let core = b.core(&AgentId::ALL);
+    let bedrock_only = KeyReport { gemini: Some(vec![]), gemini_channel: true, ..report() };
+    core.connect(&key::parse(K1).unwrap(), &bedrock_only, &all());
+    let gemini = core.snapshot().agents.into_iter().find(|a| a.id == AgentId::GeminiCli).unwrap();
+    assert_eq!(gemini.status.code, Code::NoModel);
+    assert_eq!(gemini.status.detail.as_deref(), Some(super::core::GEMINI_CHANNEL));
+    // 别的 Agent 照常。
+    assert_ne!(code(&core, AgentId::GrokBuild), Code::NoModel);
 }
 
 #[test]
@@ -1863,4 +1926,32 @@ fn detection_shows_the_last_result_at_once_and_reruns_only_when_the_program_chan
     detect(&core);
     assert_eq!(core.install(AgentId::Codex), codex("1.30.0"), "升级了：认出新版本");
     assert!(runs() > first);
+}
+
+#[test]
+fn usage_counts_recent_opens_more() {
+    let now = 1_800_000_000;
+    let day = 86_400;
+    assert_eq!(super::core::usage(&[], now), 0.0);
+    assert!((super::core::usage(&[now], now) - 1.0).abs() < 1e-9);
+    // 14 天前的一次只算一半。
+    assert!((super::core::usage(&[now - 14 * day], now) - 0.5).abs() < 1e-9);
+    // 最近天天用的，比一个月前用得多的排得靠前。
+    let lately: Vec<i64> = (0..5).map(|d| now - d * day).collect();
+    let long_ago: Vec<i64> = (0..10).map(|d| now - (40 + d) * day).collect();
+    assert!(super::core::usage(&lately, now) > super::core::usage(&long_ago, now));
+}
+
+#[test]
+#[serial_test::serial]
+fn opening_an_agent_is_remembered_and_capped() {
+    let b = Box_::new();
+    let core = b.core(&AgentId::ALL);
+    for _ in 0..40 {
+        core.note_open(AgentId::Codex);
+    }
+    let codex = core.snapshot().agents.into_iter().find(|a| a.id == AgentId::Codex).unwrap();
+    assert!((codex.usage - 30.0).abs() < 0.01, "只留最近 30 次：{}", codex.usage);
+    let claude = core.snapshot().agents.into_iter().find(|a| a.id == AgentId::ClaudeCode).unwrap();
+    assert_eq!(claude.usage, 0.0);
 }

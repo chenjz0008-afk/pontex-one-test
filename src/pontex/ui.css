@@ -150,7 +150,7 @@ section.hero { padding-top: 48px; }
 /* 鼠标从 i 挪到说明上的那 8px 不算离开。 */
 .info-pop::before { content: ""; position: absolute; left: 0; right: 0; top: -9px; height: 9px; }
 /* PonteX 媒体生成的「默认型号」：标签和下拉框对齐，下面一行小字说这个型号适合什么 */
-.media-pick { width: min(300px, 100%); }
+.media-pick { width: min(460px, 100%); }
 /* 左边的标签和下拉框里的字对齐（下拉框 32px 高） */
 .detail dt:has(+ dd > .media-pick) { padding-top: 6px; }
 .media-about { display: block; margin-top: 3px; font-size: 12px; color: var(--ink-3); }
@@ -200,9 +200,12 @@ main > section.key-screen { position: relative; isolation: isolate; overflow: cl
 .key-screen .key-row .btn.primary { transition: background-color .18s ease, color .18s ease; }
 .key-screen .link { margin-top: 16px; }
 /* 断行只落在标点、空格上，不把「所选」拆成两行；balance 让两行一样长 */
-/* 和输入框同宽（380），两侧对齐；不靠 text-wrap: balance（macOS 15 的 WebKit 不生效，英文会剩一个词单独一行） */
-.key-screen .note { max-width: 380px; margin-top: 32px; text-wrap: balance; word-break: keep-all; }
-.key-screen .note svg { display: inline-block; width: 12px; height: 12px; margin-right: 5px; vertical-align: -1.5px; }
+/* 和输入框同宽（380）。按意思分两行，每行都放得下；不靠 text-wrap: balance（macOS 15 的 WebKit 不生效）。
+   锁挂在第一行文字的左边：不占行内位置，两行文字都真正居中。 */
+.key-screen .note { max-width: 380px; margin-top: 32px; }
+.key-screen .note .note-line { display: block; }
+.key-screen .note .note-first { position: relative; display: inline-block; }
+.key-screen .note svg { position: absolute; right: calc(100% + 6px); top: 50%; width: 12px; height: 12px; transform: translateY(-55%); }
 /* 支持的 Agent：不画分隔线，图标统一成灰（彩色的橙、绿、四色比品牌紫还抢眼），像一排「适用于」的标识 */
 .key-screen .supported { justify-content: center; align-self: stretch; margin-top: 18px; padding-top: 0; border-top: 0; color: var(--ink-3); font-size: 12.5px; gap: 8px 18px; }
 .key-screen .supported .agent-icon img { filter: grayscale(1); opacity: .7; }
@@ -411,6 +414,9 @@ code.block { display: block; margin-top: 4px; padding: 6px 8px; border-radius: 6
 .page-head .summary { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .linkish { background: none; border: 0; padding: 0; color: var(--brand-ink); text-decoration: underline; text-decoration-thickness: 1px; text-decoration-color: color-mix(in srgb, var(--brand-ink) 35%, transparent); text-underline-offset: 3px; transition: text-decoration-color .15s; }
 .linkish:hover { text-decoration-color: currentColor; }
+/* 整行可点开时，行里提示「怎么开通」的那几个字：只是样子像链接，点的是整行。 */
+.inline-link { color: var(--brand-ink); }
+.agent-main:hover .inline-link { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
 .agent-actions .open-btn, .agent-actions > .btn.plain:last-child { min-width: 64px; }
 .agent-actions .open-btn[aria-expanded="true"] { background: var(--brand-soft); border-color: color-mix(in srgb, var(--brand) 30%, transparent); color: var(--sel-ink); }
 li.drop { background: var(--brand-soft); box-shadow: inset 0 0 0 1.5px var(--brand); }

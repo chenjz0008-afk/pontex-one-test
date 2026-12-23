@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type Agent, type AgentId, type Outcome, type Progress, type Snapshot, type Target } from "./api";
 import { actionText, reason, statusText, timeText, tone, type T } from "./i18n";
 import { active, Bar, cancellable, MirrorCommand, phaseText, useInstaller } from "./Install";
 import { isWindows, OpenButton, opensIn, useOpenCodex } from "./Launch";
-import { AgentIcon, Button, Dialog, InfoTip, Notice, useToast } from "./ui";
+import { AgentIcon, Button, CopyButton, Dialog, InfoTip, Notice, useToast } from "./ui";
+import { arrange, loadOrder, rank, saveOrder } from "./agentOrder";
 
 export function Home({ snapshot, t }: { snapshot: Snapshot; t: T }) {
   const [open, setOpen] = useState<AgentId | null>(null);
@@ -13,6 +14,33 @@ export function Home({ snapshot, t }: { snapshot: Snapshot; t: T }) {
   const { progress, missing, install, dialog } = useInstaller(snapshot, t);
   const toast = useToast();
   const installed = snapshot.agents.filter((a) => a.install.state === "installed");
+  // 常用的在前（见 agentOrder.ts）：页面出现时排一次，看着的时候不动。
+  // 在第一帧之前就排好（不会先闪一下旧顺序）；检测还没出结果时沿用上次的顺序，出了结果再排。
+  const checked = !snapshot.agents.some((a) => a.install.state === "checking");
+  const sortNow = (agents: Agent[]) => {
+    const next = rank(agents, loadOrder());
+    saveOrder(next);
+    return next;
+  };
+  const [order, setOrder] = useState<AgentId[]>(() => (checked ? sortNow(snapshot.agents) : loadOrder()));
+  const ranked = useRef(checked);
+  const latest = useRef(snapshot.agents);
+  latest.current = snapshot.agents;
+  useEffect(() => {
+    if (checked && !ranked.current) {
+      ranked.current = true;
+      setOrder(sortNow(latest.current));
+    }
+  }, [checked]);
+  useEffect(() => {
+    // 从托盘把窗口叫出来、从最小化恢复：算「重新出现」（只是切到别的程序再切回来不算，窗口一直看得见）。
+    const shown = () => {
+      if (document.visibilityState === "visible" && ranked.current) setOrder(sortNow(latest.current));
+    };
+    document.addEventListener("visibilitychange", shown);
+    return () => document.removeEventListener("visibilitychange", shown);
+  }, []);
+  const agents = arrange(snapshot.agents, order);
   const using = installed.filter((a) => a.current === "pontex");
   // 说明类的提示看过就走，出错的留着。
   useEffect(() => {
@@ -99,7 +127,7 @@ export function Home({ snapshot, t }: { snapshot: Snapshot; t: T }) {
         </Notice>
       )}
       <ul className="list">
-        {snapshot.agents.map((agent) => (
+        {agents.map((agent) => (
           <Row
             key={agent.id}
             agent={agent}
@@ -114,6 +142,7 @@ export function Home({ snapshot, t }: { snapshot: Snapshot; t: T }) {
             firstTime={!snapshot.prefs.launched_once}
             progress={progress[agent.id]}
             connected={snapshot.connected}
+            keyHint={snapshot.key_hint}
             onInstall={() => install([agent])}
             ask={(what) => setAsking({ agent, what })}
             hint={agent.id === "codex" && Boolean(agent.app) && snapshot.prefs.codex_app_hint}
@@ -168,6 +197,8 @@ function Row(props: {
   setModel: (model: string) => void;
   progress?: Progress;
   connected: boolean;
+  /** 已连接的 Key 的开头几位，提示里说「这把 Key」时用。 */
+  keyHint: string | null;
   onInstall: () => void;
   ask: (what: "remove" | "restore") => void;
   pick: (target: Target) => void;
@@ -231,6 +262,10 @@ function Row(props: {
               <small>
                 <span className={`dot ${failed && !cancelled ? "bad" : tone(agent)}`} aria-hidden />
                 {progress && (busy || failed) ? phaseText(t, progress) : statusText(t, agent)}
+                {/* 怎么开通：收起时像链接一样提示能点开；展开后说明就在下面，不再重复。 */}
+                {!progress && installed && agent.status.detail === "GEMINI_CHANNEL" && !props.open && (
+                  <> · <span className="inline-link">{t.howToEnable}</span></>
+                )}
               </small>
             )}
             {progress && busy && progress.phase !== "queued" && <Bar progress={progress} />}
@@ -260,15 +295,16 @@ function Row(props: {
           <Button kind="quiet" onClick={() => props.onHint(false)}>{t.gotIt}</Button>
         </div>
       )}
-      {props.open && <Detail agent={agent} t={t} locked={props.locked || busy} act={act} setModel={props.setModel} ask={props.ask} codexZh={props.codexZh} setCodexZh={props.setCodexZh} />}
+      {props.open && <Detail agent={agent} t={t} locked={props.locked || busy} act={act} setModel={props.setModel} ask={props.ask} codexZh={props.codexZh} setCodexZh={props.setCodexZh} keyHint={props.keyHint} />}
     </li>
   );
 }
 
 function Segment({ agent, t, connected, disabled, onPick }: { agent: Agent; t: T; connected: boolean; disabled: boolean; onPick: (target: Target) => void }) {
   const waiting = agent.status.code === "no-model";
+  const why = agent.status.detail === "GEMINI_CHANNEL" ? t.geminiOffHint : t.noModelHint;
   const options: { target: Target; label: string; off?: boolean; hint?: string }[] = [
-    { target: "pontex", label: "PonteX", off: !connected || waiting, hint: waiting ? t.noModelHint : undefined },
+    { target: "pontex", label: "PonteX", off: !connected || waiting, hint: waiting ? why : undefined },
     { target: "native", label: t.native },
   ];
   // 域名放在悬停里：按钮上写太长，也没人记得住。
@@ -296,8 +332,26 @@ function Segment({ agent, t, connected, disabled, onPick }: { agent: Agent; t: T
   );
 }
 
-function Detail({ agent, t, locked, act, setModel, ask, codexZh, setCodexZh }: { agent: Agent; t: T; locked: boolean; act: (work: () => Promise<unknown>) => void; setModel: (model: string) => void; ask: (what: "remove" | "restore") => void; codexZh: boolean | null; setCodexZh: (on: boolean) => void }) {
+function Detail({ agent, t, locked, act, setModel, ask, codexZh, setCodexZh, keyHint }: { agent: Agent; t: T; locked: boolean; act: (work: () => Promise<unknown>) => void; setModel: (model: string) => void; ask: (what: "remove" | "restore") => void; codexZh: boolean | null; setCodexZh: (on: boolean) => void; keyHint: string | null }) {
   const openCodex = useOpenCodex(t);
+  const toast = useToast();
+  const [checking, setChecking] = useState(false);
+  /** 在控制台加好渠道后：马上查一次，告诉用户结果（不用等后台每十分钟一次的检查）。 */
+  async function recheck() {
+    setChecking(true);
+    try {
+      await api.refresh(true);
+      const view = await api.snapshot();
+      const now = view.kind === "ready" ? view.snapshot.agents.find((a) => a.id === agent.id) : undefined;
+      if (now?.status.detail === "GEMINI_CHANNEL") toast({ info: true, text: t.geminiOffStill });
+      else if (now?.status.code === "ready") toast({ text: t.geminiOffDone });
+    } catch (cause) {
+      toast({ bad: true, text: reason(t, String(cause)) });
+    } finally {
+      setChecking(false);
+    }
+  }
+  const channel = agent.status.detail === "GEMINI_CHANNEL";
   const [opening, setOpening] = useState(false);
   const open = () =>
     act(async () => {
@@ -390,7 +444,19 @@ function Detail({ agent, t, locked, act, setModel, ask, codexZh, setCodexZh }: {
           <MirrorCommand agent={agent} t={t} />
         </>
       )}
-      {agent.id === "gemini-cli" && <p className="note">{t.officialOffline}</p>}
+      {/* 和 AI 工具箱里「媒体还没开通」同一套：一段话 + 复制给管理员 + 打开控制台；多一个「重新检测」。 */}
+      {channel && (
+        <>
+          <p className="note">{t.geminiOffHow(keyHint ?? "", agent.install.state !== "installed")}</p>
+          <div className="row" style={{ marginBottom: 12 }}>
+            <CopyButton text={t.geminiOffAdmin(keyHint ?? "")} label={t.mediaCopyForAdmin} done={t.copied} />
+            <Button kind="quiet" onClick={() => void api.open("console")}>{t.mediaOpenConsole} ↗</Button>
+            <Button kind="quiet" busy={checking} onClick={() => void recheck()}>{t.recheck}</Button>
+          </div>
+        </>
+      )}
+      {/* 只对还在用个人 Google 账号登录的人说；走 PonteX、用自己 Key 的不打扰。 */}
+      {agent.id === "gemini-cli" && agent.route.kind === "official" && !channel && <p className="note">{t.officialOffline}</p>}
       <div className="row">
         {agent.route.kind === "pontex" && (
           <Button kind="plain" disabled={locked} onClick={() => act(() => api.verify(agent.id))}>{t.verifyNow}</Button>

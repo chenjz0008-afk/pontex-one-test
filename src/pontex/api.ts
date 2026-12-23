@@ -88,6 +88,8 @@ export interface Agent {
   app: string | null;
   /** Codex 桌面版：这台电脑能装、还没装。 */
   app_installable: boolean;
+  /** 常用程度（最近从 One 打开的次数，越近越算数）。Agent 页按它排序。 */
+  usage?: number;
 }
 
 export type Phase =
@@ -425,6 +427,8 @@ export interface KeyReport {
   hint: string;
   /** 这把 Key 现在没有能用模型的 Agent。 */
   missing: AgentId[];
+  /** 有 Gemini 模型，但没有 Gemini CLI 能用的渠道（要在控制台给 Key 勾上「Google Gemini」）。 */
+  gemini_channel: boolean;
 }
 
 export interface Outcome {
