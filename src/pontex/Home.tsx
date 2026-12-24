@@ -343,7 +343,7 @@ function Detail({ agent, t, locked, act, setModel, ask, codexZh, setCodexZh, key
       await api.refresh(true);
       const view = await api.snapshot();
       const now = view.kind === "ready" ? view.snapshot.agents.find((a) => a.id === agent.id) : undefined;
-      if (now?.status.detail === "GEMINI_CHANNEL") toast({ info: true, text: t.geminiOffStill });
+      if (now?.status.detail === "GEMINI_CHANNEL") toast({ info: true, text: t.stillOff });
       else if (now?.status.code === "ready") toast({ text: t.geminiOffDone });
     } catch (cause) {
       toast({ bad: true, text: reason(t, String(cause)) });

@@ -156,6 +156,8 @@ section.hero { padding-top: 48px; }
 .media-about { display: block; margin-top: 3px; font-size: 12px; color: var(--ink-3); }
 .media-about.warn { color: var(--warn); }
 .note { color: var(--ink-3); font-size: 12.5px; margin-top: clamp(12px, 2.4cqh, 18px); line-height: 1.6; }
+/* 按意思分行写死的说明（输入 Key 页、媒体生成没开通）：一行一个意思，不靠浏览器折行 */
+.note .note-line { display: block; }
 .title-row { display: flex; align-items: center; justify-content: space-between; }
 .row { display: flex; gap: 8px; align-items: center; margin-top: 16px; }
 .row.end { justify-content: flex-end; }
@@ -203,7 +205,6 @@ main > section.key-screen { position: relative; isolation: isolate; overflow: cl
 /* 和输入框同宽（380）。按意思分两行，每行都放得下；不靠 text-wrap: balance（macOS 15 的 WebKit 不生效）。
    锁挂在第一行文字的左边：不占行内位置，两行文字都真正居中。 */
 .key-screen .note { max-width: 380px; margin-top: 32px; }
-.key-screen .note .note-line { display: block; }
 .key-screen .note .note-first { position: relative; display: inline-block; }
 .key-screen .note svg { position: absolute; right: calc(100% + 6px); top: 50%; width: 12px; height: 12px; transform: translateY(-55%); }
 /* 支持的 Agent：不画分隔线，图标统一成灰（彩色的橙、绿、四色比品牌紫还抢眼），像一排「适用于」的标识 */

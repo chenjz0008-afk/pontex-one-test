@@ -246,25 +246,34 @@ const zh = {
   mediaMore: (n: number) => `更多（${n}）`,
   mediaStandInShort: "暂代推荐",
   mediaStaleOption: "请重新选择",
-  mediaPinStale: (id: string) => `固定的 ${id} 这把 Key 用不了，现在按推荐用；请重新选择`,
-  mediaNotEnabled: "这把 Key 没开通",
-  mediaDefaultsLoading: "正在读取型号…",
-  mediaDefaultsFailed: "暂时读不到型号列表，稍后再展开看看。",
+  mediaPinStale: (id: string) => `这把 Key 用不了 ${id}，先按推荐用。请重新选一个。`,
+  mediaNotEnabled: "还没开通",
+  mediaDefaultsLoading: "正在读取模型…",
+  mediaDefaultsFailed: "暂时读不到模型列表，稍后再点开看看。",
   mediaPinned: (what: string, name: string) => `${what}默认用 ${name}`,
   mediaFollowing: (what: string) => `${what}跟随 PonteX 推荐`,
-  mediaPinnedSub: "Agent 没点名型号时用它，马上生效，不用重开 Agent。",
+  mediaPinnedSub: "Agent 没指定模型时用它。马上生效，不用重开 Agent。",
   suits: (when: string) => `适合${when}`,
   consoleAction: "去控制台",
-  mediaMcpNote: "PonteX 内置，让 Agent 出图、出视频、语音转文字、配音、配乐，成品自动存到本地。接入 PonteX 的 Agent 会自动启用；没接入的也可以点它的图标手动启用，不想用就点掉。",
+  mediaMcpNote: "接入 PonteX 的 Agent 已经自动启用，其他 Agent 要用就点右边它的图标。",
   abilityNames: { image: "出图", video: "出视频", transcription: "语音转文字", speech: "配音", music: "配乐" } as Record<string, string>,
-  mediaMissingShort: (names: string) => `${names}还没开通`,
-  mediaMissing: (names: string, key: string) =>
-    `这把 Key（${key}）还没开通${names}。请企业的所有者或管理员在 PonteX 控制台「开发 → API 密钥」里编辑这把 Key，在「可用资源渠道」里勾上对应的渠道，或者一个都不勾，表示不限制。保存后马上能用，不用重开 Agent。`,
+  // 「这把 Key 还没开通…」：和 Gemini CLI 那句同一说法。what 是没开通的那几样，五样都没有时叫「媒体生成」；
+  // 给管理员的那段要照着去点，所以写控制台里那一栏的原名，并列出每一样。
+  mediaAll: "媒体生成",
+  // 五样都没开通时 names 是 null：标题就是「PonteX 媒体生成」，状态行不再重复这个名字。
+  mediaMissingShort: (names: string | null) => `这把 Key 还没开通${names ?? ""}`,
+  // 按意思分行写死（系统 WebKit 不会平衡折行，自己折容易把词拆开）。
+  mediaMissing: (what: string, key: string) => [
+    "需要企业的所有者或管理员在 PonteX 控制台「开发 → API 密钥」里，",
+    `给 ${key} 开头的这把 Key 开通${what}。`,
+    "保存后 Agent 马上能用，不用重开。",
+  ],
   mediaAdminText: (names: string, key: string) =>
-    `请帮我在 PonteX 控制台「开发 → API 密钥」里编辑 ${key} 开头的那把 Key：在「可用资源渠道」里勾上能用${names}的渠道，或者一个都不勾，表示不限制。保存后马上生效。`,
+    `麻烦在 PonteX 控制台「开发 → API 密钥」里编辑 ${key} 开头的那把 Key：「可用资源渠道」里把能${names}的勾上，全都不勾就是不限制。我要让 Agent ${names}，谢谢。`,
   mediaCopyForAdmin: "复制给管理员",
   mediaOpenConsole: "打开控制台",
-  mediaEnabled: (names: string) => `${names}已开通，Agent 现在就能用`,
+  mediaEnabled: (names: string) => `${names}已开通`,
+  mediaEnabledSub: "Agent 现在就能用，不用重开。",
   importedNotice: (n: number) => `已读入各 Agent 里现有的 ${n} 个 MCP，原配置没动。`,
   noSkills: "还没有技能。在 PonteX Skills 网站上点「安装」后就会出现在这里。",
   noAgentsYet: "先在 Agent 页装一个 Agent，再来这里启用。",
@@ -415,7 +424,7 @@ const zh = {
     `${restate ? "这把 Key 还没开通 Gemini CLI。" : ""}需要企业的所有者或管理员在 PonteX 控制台「开发 → API 密钥」里，给 ${key} 开头的这把 Key 勾上「Google\u00a0Gemini」并保存，再点重新检测。`,
   geminiOffAdmin: (key: string) =>
     `麻烦在 PonteX 控制台「开发 → API 密钥」里，给 ${key} 开头的那把 Key 勾上「Google Gemini」并保存，我要用 Gemini CLI。谢谢。`,
-  geminiOffStill: "还没开通。控制台保存后，稍等一会儿再试。",
+  stillOff: "还没开通。控制台保存后，稍等一会儿再试。",
   geminiOffDone: "Gemini CLI 已开通，可以切到 PonteX 了",
   switchToPontex: "切到 PonteX",
   readyTitle: (name: string) => `${name} 可以切到 PonteX 了`,
@@ -782,25 +791,29 @@ const en: Dict = {
   mediaMore: (n) => `More (${n})`,
   mediaStandInShort: "standing in",
   mediaStaleOption: "Choose again",
-  mediaPinStale: (id) => `${id} can't be used with this key, so the recommendation is used for now. Choose again.`,
-  mediaNotEnabled: "Not enabled for this key",
+  mediaPinStale: (id) => `This key can't use ${id}, so the recommendation is used for now. Choose another one.`,
+  mediaNotEnabled: "Not enabled yet",
   mediaDefaultsLoading: "Loading models…",
   mediaDefaultsFailed: "Couldn't load the model list. Open this again in a moment.",
   mediaPinned: (what, name) => `Default for ${what}: ${name}`,
   mediaFollowing: (what) => `${what.charAt(0).toUpperCase()}${what.slice(1)} follows the PonteX recommendation`,
-  mediaPinnedSub: "Used when the agent doesn't name a model. Takes effect now; no need to reopen the agent.",
+  mediaPinnedSub: "Used when the agent doesn't name a model. Takes effect now, no need to reopen the agent.",
   suits: (when) => `good for ${when}`,
   consoleAction: "Open console",
-  mediaMcpNote: "Built into PonteX: lets your agents make images and videos, transcribe speech, and make voiceovers and music, saved to your computer. Agents connected to PonteX get it automatically; for any other agent, switch its icon on yourself. Switch an icon off to keep it out.",
+  mediaMcpNote: "Agents connected to PonteX have it on already. To use it in another agent, click that agent's icon on the right.",
   abilityNames: { image: "images", video: "video", transcription: "transcription", speech: "voiceover", music: "music" },
-  mediaMissingShort: (names) => `${names.charAt(0).toUpperCase()}${names.slice(1)} not enabled yet`,
-  mediaMissing: (names, key) =>
-    `This key (${key}) doesn't have ${names} enabled yet. Ask an owner or admin of your organization to edit this key under Developers → API keys in the PonteX console, and tick the matching channels in Available channels, or tick none for no restriction. It works as soon as it's saved; no need to restart your agent.`,
+  mediaAll: "media generation",
+  mediaMissingShort: (names) => (names ? `Not enabled for this key yet: ${names}` : "Not enabled for this key yet"),
+  mediaMissing: (what, key) => [
+    `An owner or admin of your organization needs to enable ${what} for the key starting with ${key}, under Developers → API keys in the PonteX console.`,
+    "Your agents can use it as soon as it's saved, no restart needed.",
+  ],
   mediaAdminText: (names, key) =>
-    `Could you edit the API key starting with ${key} under Developers → API keys in the PonteX console? In Available channels, tick the channels that offer ${names}, or tick none (no restriction). It takes effect as soon as it's saved.`,
+    `Could you edit the key starting with ${key} under Developers → API keys in the PonteX console? In Available channels, tick the ones that offer ${names}. Ticking none means no restriction. I need ${names} for my agents. Thanks.`,
   mediaCopyForAdmin: "Copy for admin",
   mediaOpenConsole: "Open console",
-  mediaEnabled: (names) => `${names.charAt(0).toUpperCase()}${names.slice(1)} enabled. Your agents can use it now.`,
+  mediaEnabled: (names) => `${names.charAt(0).toUpperCase()}${names.slice(1)} enabled`,
+  mediaEnabledSub: "Ready for your agents now, no restart needed.",
   importedNotice: (n) => `Read ${n} existing MCP server${n === 1 ? "" : "s"} from your agents. Their configs were not changed.`,
   noSkills: "No skills yet. Click “Install” on the PonteX Skills site and they show up here.",
   noAgentsYet: "Install an agent on the Agents tab first, then enable things here.",
@@ -945,7 +958,7 @@ const en: Dict = {
     `${restate ? "This key hasn't enabled Gemini CLI yet. " : ""}An owner or admin of your organization needs to tick “Google\u00a0Gemini” for the key starting with ${key}, under Developers → API keys in the PonteX console. Then click “Check again”.`,
   geminiOffAdmin: (key) =>
     `Could you tick “Google Gemini” for the key starting with ${key}, under Developers → API keys in the PonteX console? I need it for Gemini CLI. Thanks.`,
-  geminiOffStill: "Not enabled yet. Give it a moment after saving in the console, then try again.",
+  stillOff: "Not enabled yet. Give it a moment after saving in the console, then try again.",
   geminiOffDone: "Gemini CLI is enabled. You can switch to PonteX now.",
   switchToPontex: "Switch to PonteX",
   readyTitle: (name) => `${name} can switch to PonteX now`,
@@ -1248,7 +1261,8 @@ export function timeText(t: T, at: number | string): string {
   return date.toLocaleString(t.lang === "zh" ? "zh-CN" : "en-GB", { dateStyle: "medium", timeStyle: "short" });
 }
 
-export const list = (t: T, names: string[]) => names.join(t.lang === "zh" ? "、" : ", ");
+export const list = (t: T, names: string[]) =>
+  t.lang === "zh" || names.length < 2 ? names.join("、") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 
 export type Tone = "ok" | "idle" | "ready" | "warn" | "bad";
 

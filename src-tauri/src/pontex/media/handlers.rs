@@ -50,8 +50,8 @@ fn doing(ty: Type) -> &'static str {
         Type::Image => "出图",
         Type::Video => "出视频",
         Type::Speech => "配音",
-        Type::Transcription => "语音转写",
-        Type::Music => "音乐生成",
+        Type::Transcription => "语音转文字",
+        Type::Music => "配乐",
     }
 }
 
@@ -145,8 +145,11 @@ fn required(text: &str, field: &str) -> Result<(), String> {
 }
 
 fn not_enabled(what: &str) -> String {
-    format!("{NOT_ENABLED_HEAD}{what}。告诉用户：请企业的所有者或管理员在 PonteX 控制台「开发 → API 密钥」里编辑这把 Key，\
-在「可用资源渠道」里勾上提供{what}的渠道（或者一个都不勾，表示不限制），保存后马上能用，不用重开 Agent；\
+    // 用户在 One 里看到的是同一套说法（AI 工具箱「PonteX 媒体生成」）：「这把 Key 还没开通…」、请管理员开通、
+    // 保存后马上能用。「可用资源渠道」是控制台里那一栏的原名，管理员要照着找，只在说操作步骤时出现。
+    format!("{NOT_ENABLED_HEAD}{what}。这次没有生成，没有扣费。告诉用户：需要企业的所有者或管理员在 PonteX 控制台「开发 → API 密钥」里给这把 Key 开通{what}，\
+做法是在「可用资源渠道」里把能{what}的勾上，全都不勾就是不限制；保存后马上能用，不用重开 Agent。\
+用户也可以在 PonteX One 的 AI 工具箱里点开「PonteX 媒体生成」，一键复制这段话发给管理员。\
 已经不限制还是没有，说明平台暂时没上架这一类。\
 同时给出不用开通的做法（比如请用户提供现成的音频、字幕或有授权的音乐）。不要改用别的服务，也不要向用户要别的 Key。")
 }

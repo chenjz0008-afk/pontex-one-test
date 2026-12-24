@@ -182,25 +182,44 @@ export function Toolbox({
       fresh = true;
     });
   }, [pull]);
-  // 这把 Key 能做哪几类：打开时查一次，回到窗口时再查（管理员可能刚在控制台开通）。
+  // 这把 Key 能做哪几类：打开时查一次，回到窗口时再查（管理员可能刚在控制台开通）；新开通的报一声。
+  // 返回这次查到的；查不到时 null。
+  const lookAbilities = useCallback(
+    () =>
+      api.mediaAbilities().then((next) => {
+        if (!next) return null;
+        setAbilities(next);
+        const now = ABILITIES.filter((k) => next.can[k]);
+        const before = load<string[] | null>(CAN_KEY, null);
+        const added = before ? now.filter((k) => !before.includes(k)) : [];
+        // 一下子全开通了说「媒体生成」，不把五个名字排一长串。
+        const names = added.length === ABILITIES.length ? t.mediaAll : list(t, added.map((k) => t.abilityNames[k]));
+        if (added.length) toast({ text: t.mediaEnabled(names), sub: t.mediaEnabledSub });
+        save(CAN_KEY, now);
+        return next;
+      }),
+    [t, toast],
+  );
   useEffect(() => {
-    const look = () =>
-      void api
-        .mediaAbilities()
-        .then((next) => {
-          if (!next) return;
-          setAbilities(next);
-          const now = ABILITIES.filter((k) => next.can[k]);
-          const before = load<string[] | null>(CAN_KEY, null);
-          const added = before ? now.filter((k) => !before.includes(k)) : [];
-          if (added.length) toast({ text: t.mediaEnabled(list(t, added.map((k) => t.abilityNames[k]))) });
-          save(CAN_KEY, now);
-        })
-        .catch(() => undefined);
+    const look = () => void lookAbilities().catch(() => undefined);
     look();
     window.addEventListener("focus", look);
     return () => window.removeEventListener("focus", look);
-  }, [t, toast]);
+  }, [lookAbilities]);
+  // 「重新检测」：管理员在别的电脑上开通时窗口一直在前面，不会触发上面的回到窗口。开通了的由上面报，没变的说一声还没开通。
+  const [rechecking, setRechecking] = useState(false);
+  const recheckAbilities = async () => {
+    setRechecking(true);
+    try {
+      const next = await lookAbilities();
+      if (!next) toast({ bad: true, text: reason(t, "NETWORK") });
+      else if (ABILITIES.every((k) => next.can[k] === abilities?.can[k])) toast({ info: true, text: t.stillOff });
+    } catch (cause) {
+      toast({ bad: true, text: reason(t, String(cause)) });
+    } finally {
+      setRechecking(false);
+    }
+  };
   // 「默认型号」下拉框：展开 PonteX 媒体生成时读一次（和 Agent 调 pontex_list_models 看到的同一份）。
   const [choices, setChoices] = useState<MediaChoices | null | "failed">(null);
   const loadChoices = useCallback(
@@ -225,6 +244,9 @@ export function Toolbox({
   };
   const missing = ABILITIES.filter((k) => abilities && !abilities.can[k]);
   const missingNames = list(t, missing.map((k) => t.abilityNames[k]));
+  // 五样都没开通时说「媒体生成」，不把五个名字排一长串。
+  const allMissing = missing.length === ABILITIES.length;
+  const missingWhat = allMissing ? t.mediaAll : missingNames;
   useEffect(() => {
     if (data) last = data;
   }, [data]);
@@ -456,7 +478,7 @@ export function Toolbox({
         : h.state === "failed"
           ? { cls: "bad", text: t.mcpWhy[h.why ?? "command"] }
           : builtin && missing.length
-            ? { cls: "", text: t.mediaMissingShort(missingNames), how: open !== mcp.id ? t.howToEnable : undefined }
+            ? { cls: "", text: t.mediaMissingShort(allMissing ? null : missingNames), how: open !== mcp.id ? t.howToEnable : undefined }
             : { cls: builtin ? "" : "path", text: builtin ? t.mediaMcpShort : target(mcp.server) };
     return (
       <li key={mcp.id} className={fresh.includes(mcp.id) ? "fresh" : undefined}>
@@ -480,6 +502,19 @@ export function Toolbox({
         {open === mcp.id && (
           <div className="detail">
             {h.state === "login" && <LoginSteps t={t} name={mcp.name} agents={mcp.on} label={label} />}
+            {/* 点「怎么开通」进来的：怎么办放最上面，和 Agent 页 Gemini CLI 那一处同一套（一段话 + 复制给管理员 + 打开控制台 + 重新检测）。 */}
+            {builtin && abilities && missing.length > 0 && (
+              <>
+                <p className="note" style={{ marginTop: 0 }}>
+                  {t.mediaMissing(missingWhat, abilities.key).map((line) => <span key={line} className="note-line">{line}</span>)}
+                </p>
+                <div className="row" style={{ marginBottom: 12 }}>
+                  <CopyButton text={t.mediaAdminText(missingNames, abilities.key)} label={t.mediaCopyForAdmin} done={t.copied} />
+                  <Button kind="quiet" onClick={() => void api.open("console")}>{t.mediaOpenConsole} ↗</Button>
+                  <Button kind="quiet" busy={rechecking} onClick={() => void recheckAbilities()}>{t.recheck}</Button>
+                </div>
+              </>
+            )}
             {h.state === "failed" && (
               <div className="row" style={{ marginTop: 0, marginBottom: 12 }}>
                 {(h.why === "node" || h.why === "uv") && <Button kind="plain" onClick={() => void api.open(`runtime-${h.why}`)}>{t.mcpHowInstall(h.why === "node" ? "Node.js" : "uv")} ↗</Button>}
@@ -500,18 +535,7 @@ export function Toolbox({
               {builtin && <MediaDefaults t={t} choices={choices} onPin={pinModel} />}
             </dl>
             {builtin ? (
-              <>
-                {abilities && missing.length > 0 && (
-                  <>
-                    <p className="note">{t.mediaMissing(missingNames, abilities.key)}</p>
-                    <div className="row" style={{ marginBottom: 12 }}>
-                      <CopyButton text={t.mediaAdminText(missingNames, abilities.key)} label={t.mediaCopyForAdmin} done={t.copied} />
-                      <Button kind="quiet" onClick={() => void api.open("console")}>{t.mediaOpenConsole} ↗</Button>
-                    </div>
-                  </>
-                )}
-                <p className="note">{t.mediaMcpNote}</p>
-              </>
+              <p className="note">{t.mediaMcpNote}</p>
             ) : (
               <div className="row">
                 <Button kind="plain" onClick={() => setEditing(mcp)}>{t.edit}</Button>
