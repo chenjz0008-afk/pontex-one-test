@@ -340,9 +340,28 @@ export interface ToolGroup {
   genres?: CollectionGenre[];
 }
 
-/** 网页来的安装请求。`focus`：只勾这几个成员（补齐、更新时）。 */
+/** 填 Key 的窗口：给哪个系统的。 */
+export interface ApiAsking {
+  name: string;
+  /** 已经有一把，这次是换新的。 */
+  replacing: boolean;
+}
+
+/** 存好以后窗口里要说的。 */
+export interface ApiFilled {
+  /** 确认过能用。 */
+  sure: boolean;
+  /** Agent 正在等，会接着做。 */
+  heard: boolean;
+  /** Key 是对的，但有别的事要知道：原因码。 */
+  note: string | null;
+}
+
+/** 网页来的安装请求，或 Agent 请用户填 Key。`focus`：只勾这几个成员（补齐、更新时）。 */
 export type Pending =
   | { kind: "skill"; slug: string }
+  /** 一个项目要上线，请用户准备一把 Key。 */
+  | { kind: "api-key"; project: string }
   /** genre：网页上选中的片型，换装好后的那句开场白 */
   | { kind: "collection"; slug: string; focus?: string[]; genre?: string | null };
 
@@ -572,6 +591,11 @@ export const api = {
   mediaAbilities: () => invoke<{ key: string; can: Record<string, boolean> } | null>("px_media_abilities"),
   mediaChoices: () => invoke<MediaChoices | null>("px_media_choices"),
   mediaPin: (kind: string, model: string | null) => invoke<void>("px_media_pin", { kind, model }),
+  apiAsking: (id: string) => invoke<ApiAsking>("px_api_asking", { id }),
+  /** 从复制的内容里认出 Key，检查过再存进项目。`text` 不给就读剪贴板。 */
+  apiFill: (id: string, name: string, text: string | null) => invoke<ApiFilled>("px_api_fill", { id, name, text }),
+  /** 没填就关掉了：正在等的 Agent 马上知道。 */
+  apiLater: (id: string) => invoke<void>("px_api_later", { id }),
   mcpCheck: (ids: string[]) => invoke<[string, McpHealth, McpWhy | null][]>("px_mcp_check", { ids }),
   /** 这台电脑上有没有 Node.js、uv、Docker。 */
   mcpRuntimes: () => invoke<Record<"node" | "uv" | "docker", boolean>>("px_mcp_runtimes"),

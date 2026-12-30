@@ -3,6 +3,7 @@
 //!
 //! 为什么不让 Agent 直连本机端口：很多电脑开着系统代理（Clash 一类），一些 Agent 连 127.0.0.1 也走代理，
 //! 而代理连不回本机。桥接是我们自己的进程，直连、不走代理；Agent 配置里也不放任何凭据（令牌在 One 的私有状态文件里）。
+//! 两个内置 MCP（媒体生成、AI API 接入）是同一个程序的两个参数，走同一条桥。
 //! 握手和工具清单就地回答，Agent 启动时不用等 One；调用工具时 One 没开，就在后台把它打开。
 
 use std::io::Write;
@@ -15,21 +16,27 @@ use serde_json::{json, Value};
 
 use super::super::{autostart, store};
 use super::server;
+use super::setup::Builtin;
 
 /// 写进 Agent 配置的参数，也用来认出配置里哪一条是我们的。
 pub const ARG: &str = "--pontex-mcp";
 
 const NOT_RUNNING: &str = "PonteX One 没有打开，也没能自动打开。请用户打开 PonteX One 后再试。";
 
+/// 这次启动是哪一个内置 MCP；都不是就是正常打开 One。
+pub fn wanted(mut args: impl Iterator<Item = String>) -> Option<Builtin> {
+    args.find_map(|arg| Builtin::ALL.into_iter().find(|which| arg == which.arg()))
+}
+
 /// 进程入口，返回退出码。
-pub fn run() -> i32 {
+pub fn run(which: Builtin) -> i32 {
     match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
-        Ok(runtime) => runtime.block_on(serve()),
+        Ok(runtime) => runtime.block_on(serve(which)),
         Err(_) => 1,
     }
 }
 
-async fn serve() -> i32 {
+async fn serve(which: Builtin) -> i32 {
     let (lines, mut incoming) = tokio::sync::mpsc::unbounded_channel::<String>();
     std::thread::spawn(move || {
         for line in std::io::stdin().lines() {
@@ -39,7 +46,7 @@ async fn serve() -> i32 {
             }
         }
     });
-    let one = Arc::new(One::new());
+    let one = Arc::new(One::new(which));
     // 标准输入关了就是 Agent 退出了：直接走，已经开始的生成在 One 里照常做完。
     while let Some(line) = incoming.recv().await {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -53,7 +60,7 @@ async fn serve() -> i32 {
             let message = with_workdir(message, std::env::current_dir().ok().as_deref());
             tokio::spawn(async move { write(&one.call(message).await) });
         } else {
-            write(&server::local(id, method, &message["params"]));
+            write(&server::local(which, id, method, &message["params"]));
         }
     }
     0
@@ -66,19 +73,20 @@ fn write(message: &Value) {
 }
 
 struct One {
+    which: Builtin,
     http: reqwest::Client,
     launched: AtomicBool,
 }
 
 impl One {
-    fn new() -> Self {
+    fn new(which: Builtin) -> Self {
         let http = reqwest::Client::builder()
             .no_proxy()
             .connect_timeout(Duration::from_secs(2))
             .timeout(Duration::from_secs(180))
             .build()
             .unwrap_or_default();
-        Self { http, launched: AtomicBool::new(false) }
+        Self { which, http, launched: AtomicBool::new(false) }
     }
 
     async fn call(&self, message: Value) -> Value {
@@ -88,7 +96,7 @@ impl One {
             if let Some((port, token)) = endpoint() {
                 let sent = self
                     .http
-                    .post(format!("http://127.0.0.1:{port}/mcp"))
+                    .post(format!("http://127.0.0.1:{port}{}", server::route(self.which)))
                     .bearer_auth(token)
                     .json(&message)
                     .send()
@@ -102,7 +110,10 @@ impl One {
                     }
                     // 发出去了但没等到回复：可能已经开始生成，不重发。
                     Err(error) if !error.is_connect() => {
-                        return failure(&id, "ONE_TIMEOUT", "PonteX One 没有及时回应。生成可能已经开始，稍后用 pontex_get_generation 不传编号查一下最近的生成。");
+                        return failure(&id, "ONE_TIMEOUT", match self.which {
+                            Builtin::Media => "PonteX One 没有及时回应。生成可能已经开始，稍后用 pontex_get_generation 不传编号查一下最近的生成。",
+                            Builtin::Api => "PonteX One 没有及时回应。查型号、接入、检查可以直接再调一次；试型号（pontex_api_try）可能已经扣费，不要自动重试，先告诉用户。",
+                        });
                     }
                     Err(_) => {}
                 }
@@ -167,8 +178,8 @@ fn failure(id: &Value, code: &str, text: &str) -> Value {
 
 /// 测试用：像桥接进程一样把一次调用转给正在运行的 One。
 #[cfg(test)]
-pub async fn forward(message: Value) -> Value {
-    One::new().call(message).await
+pub async fn forward(which: Builtin, message: Value) -> Value {
+    One::new(which).call(message).await
 }
 
 #[cfg(test)]

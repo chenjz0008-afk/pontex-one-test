@@ -113,6 +113,26 @@ pub(super) fn client_for(url: &str) -> Result<reqwest::Client, String> {
     super::upstream::http(url)
 }
 
+/// 没连上就再连几次：连接没建立，请求一定没发出去，不会重复，也不花钱。
+/// 已经连上之后的错误原样返回，由调用的地方决定。
+pub(super) async fn reconnecting(mut request: impl FnMut() -> reqwest::RequestBuilder) -> reqwest::Result<reqwest::Response> {
+    for wait in [200, 400, 800] {
+        match request().send().await {
+            Err(error) if error.is_connect() && !error.is_timeout() => tokio::time::sleep(Duration::from_millis(wait)).await,
+            sent => return sent,
+        }
+    }
+    request().send().await
+}
+
+/// 同上，内容都在内存里的请求用这个。
+pub(super) async fn send(request: reqwest::RequestBuilder) -> reqwest::Result<reqwest::Response> {
+    if request.try_clone().is_none() {
+        return request.send().await;
+    }
+    reconnecting(|| request.try_clone().expect("上面试过，能复制")).await
+}
+
 pub(super) fn header(response: &reqwest::Response, name: &str) -> Option<String> {
     response
         .headers()
@@ -137,12 +157,7 @@ pub async fn check(key: &Secret) -> KeyReport {
     let url = format!("{}/v1/models", api_origin());
     let sent = match client_for(&url) {
         Ok(client) => {
-            client
-                .get(&url)
-                .bearer_auth(key.expose())
-                .timeout(Duration::from_secs(20))
-                .send()
-                .await
+            send(client.get(&url).bearer_auth(key.expose()).timeout(Duration::from_secs(20))).await
         }
         Err(_) => {
             report.reason = Some("NETWORK".into());
@@ -209,14 +224,8 @@ pub(super) fn parse_models(body: &Value) -> Vec<ModelInfo> {
 /// `GET /v1beta/models` 只列出能从 Gemini 原生入口调用的模型，不产生费用。
 async fn gemini_models(key: &Secret) -> Option<Vec<String>> {
     let url = format!("{}/v1beta/models", api_origin());
-    let response = client_for(&url)
-        .ok()?
-        .get(&url)
-        .header("x-goog-api-key", key.expose())
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await
-        .ok()?;
+    let request = client_for(&url).ok()?.get(&url).header("x-goog-api-key", key.expose()).timeout(Duration::from_secs(15));
+    let response = send(request).await.ok()?;
     if !response.status().is_success() {
         return None;
     }

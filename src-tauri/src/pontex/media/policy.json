@@ -1,6 +1,30 @@
 {
   "revision": 0,
   "types": {
+    "text": {
+      "recommended": [
+        { "id": "openai/gpt-6-luna", "label": "均衡推荐", "when": "日常问答、客服、整理、翻译，量大也便宜" },
+        { "id": "openai/gpt-6.2-sol", "label": "更强", "when": "难题、长文章、要分好几步的任务" }
+      ],
+      "fallback": ["openai/gpt-5.6-luna"],
+      "more": "all"
+    },
+    "vision": {
+      "recommended": [
+        { "id": "openai/gpt-6-luna", "label": "均衡推荐", "when": "识别单据、发票、截图、商品图，整理成固定字段" },
+        { "id": "openai/gpt-6.2-sol", "label": "更强", "when": "字多、版面复杂、要对着几处一起看的图" }
+      ],
+      "fallback": ["openai/gpt-5.6-luna"],
+      "more": "all"
+    },
+    "embedding": {
+      "recommended": [
+        { "id": "openai/text-embedding-3-small", "label": "均衡推荐", "when": "搜索、知识库、去重" },
+        { "id": "qwen/qwen3-embedding-8b", "label": "换一家", "when": "想对比中文检索效果时用" }
+      ],
+      "fallback": ["baai/bge-m3"],
+      "more": "all"
+    },
     "image": {
       "recommended": [
         { "id": "openai/gpt-image-2", "label": "均衡推荐", "when": "大多数出图、改图、带参考图，画面里的文字也清楚" },

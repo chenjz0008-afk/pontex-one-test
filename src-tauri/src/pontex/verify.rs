@@ -59,7 +59,7 @@ async fn send(
             .header("anthropic-version", "2023-06-01"),
         _ => request.bearer_auth(key.expose()),
     };
-    let response = request.send().await.map_err(|error| {
+    let response = super::key::send(request).await.map_err(|error| {
         (if error.is_timeout() { "TIMEOUT" } else { "NETWORK" }.to_string(), None)
     })?;
     let request_id = header(&response, "x-pontex-request-id");

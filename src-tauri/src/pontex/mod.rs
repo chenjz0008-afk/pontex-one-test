@@ -4,6 +4,7 @@
 //! 启动流程、深链接一概不跑，只用它的引擎（供应商行、live 写入、崩溃恢复、工具检测）。
 
 pub mod agents;
+mod api;
 mod autostart;
 mod baseline;
 mod catalog;

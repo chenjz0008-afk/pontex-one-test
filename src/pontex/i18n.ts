@@ -255,6 +255,51 @@ const zh = {
   mediaPinnedSub: "Agent 没指定模型时用它。马上生效，不用重开 Agent。",
   suits: (when: string) => `适合${when}`,
   consoleAction: "去控制台",
+  apiMcp: "PonteX AI API 接入",
+  apiMcpShort: "给您开发的程序加上 AI：识别图片、对话、搜索、出图、配音",
+  apiEmpty: "想给程序加 AI 功能，直接告诉 Agent。它会推荐模型、估算费用，您同意后就接好。比如：",
+  apiExample: "在这个系统里加一个功能：上传送货单照片，自动识别出单号、商品和数量",
+  apiMore: "要上线、换 Key，或者不想用了，也直接告诉 Agent。",
+  apiClose: "关闭",
+  // 上线还差一把 Key
+  /** 请用户填进控制台的名称：以后一眼看出停用它会影响什么。 */
+  apiKeyName: (name: string) => `${name} 上线用`,
+  apiLiveTitle: (name: string) => `「${name}」上线还差一把 Key`,
+  apiLiveLead: "上线以后，它要用自己的 Key 才能使用 AI。",
+  apiMake: "在控制台新建",
+  apiMakeOpen: "打开「API 密钥」，点「创建密钥」",
+  apiMakeName: "在「名称」里粘贴",
+  apiMakeCopy: "其他不用填，点「创建」，再点「复制」",
+  apiMakeGo: "复制名称，去新建",
+  apiMakeAgain: "再去一次",
+  apiPasteTitle: "复制好 Key，回到这里",
+  apiPasteLead: "点一下，自动检查并保存。",
+  apiPaste: "粘贴 Key",
+  apiChecking: "正在检查…",
+  apiNoCreate: "页面上没有「创建密钥」？",
+  apiLater: "以后再说",
+  apiLaterToast: (name: string, replacing: boolean) => (replacing ? `「${name}」先不换 Key` : `「${name}」先不上线`),
+  apiLaterSub: (replacing: boolean): string => (replacing ? "想换的时候，告诉 Agent「换一把上线的 Key」" : "准备好了，告诉 Agent「继续上线」"),
+  // 没有权限新建
+  apiAskTitle: "请管理员帮忙新建",
+  apiAskWho: "发给公司里管理 PonteX 的人",
+  apiAskText: (key: string) => `麻烦帮我新建一把 PonteX Key：\n在控制台打开「API 密钥」，点「创建密钥」\n名称填「${key}」\n额度请留空，不然用完了程序会停\n建好后请单独发给我，不要发到群里。谢谢。`,
+  apiAskCopy: "复制这段话",
+  apiGotTitle: "收到 Key 后，复制它，回到这里",
+  apiGotLead: (replacing: boolean): string => (replacing ? "可以先关掉窗口。收到后告诉 Agent「换一把上线的 Key」，会再打开。" : "可以先关掉窗口。收到后告诉 Agent「继续上线」，会再打开。"),
+  apiAskClose: "先关掉",
+  apiAskNone: "还没复制到 Key。\n收到后先复制，再回来粘贴。",
+  apiAskCut: "PonteX 不认这把 Key，可能没发完整。\n请管理员重新发一次。",
+  apiBack: "返回",
+  // 存好了
+  apiSavedTitle: (name: string) => `「${name}」的 Key 准备好了`,
+  apiSaved: (sure: boolean): string => (sure ? "Key 可用，已保存" : "Key 已保存"),
+  apiSavedIp: "这把 Key 只能在指定的网络里用，上线后才能确认。",
+  apiSavedHeard: "Agent 会接着做，可以关掉这个窗口了。",
+  apiSavedTell: (replacing: boolean): string => (replacing ? "回到 Agent，说一声「更新上线的 Key」。" : "回到 Agent，说一声「继续上线」。"),
+  // 换一把
+  apiChangeTitle: (name: string) => `给上线的「${name}」换一把 Key`,
+  apiChangeLead: "原来那把先不要停用，等上线的程序换好了再停。",
   mediaMcpNote: "接入 PonteX 的 Agent 已经自动启用，其他 Agent 要用就点右边它的图标。",
   abilityNames: { image: "出图", video: "出视频", transcription: "语音转文字", speech: "配音", music: "配乐" } as Record<string, string>,
   // 「这把 Key 还没开通…」：和 Gemini CLI 那句同一说法。what 是没开通的那几样，五样都没有时叫「媒体生成」；
@@ -800,6 +845,46 @@ const en: Dict = {
   mediaPinnedSub: "Used when the agent doesn't name a model. Takes effect now, no need to reopen the agent.",
   suits: (when) => `good for ${when}`,
   consoleAction: "Open console",
+  apiMcp: "PonteX AI API",
+  apiMcpShort: "Add AI to the software you build: read images, chat, search, pictures, voice",
+  apiEmpty: "Want AI in your program? Just tell your agent. It recommends a model, estimates the cost, and connects it once you agree. For example:",
+  apiExample: "Add a feature to this system: upload a photo of a delivery note and read out the number, items and quantities",
+  apiMore: "Going live, changing the key or removing it works the same way: just tell your agent.",
+  apiClose: "Close",
+  apiKeyName: (name) => `${name} live`,
+  apiLiveTitle: (name) => `“${name}” needs a key to go live`,
+  apiLiveLead: "Once it is live, it needs its own key to use AI.",
+  apiMake: "Create one in the console",
+  apiMakeOpen: "Open API Keys and choose Create key",
+  apiMakeName: "Paste this as the name:",
+  apiMakeCopy: "Leave the rest empty, choose Create, then Copy",
+  apiMakeGo: "Copy name and open console",
+  apiMakeAgain: "Open again",
+  apiPasteTitle: "Copy the key and come back",
+  apiPasteLead: "One click checks and saves it.",
+  apiPaste: "Paste key",
+  apiChecking: "Checking…",
+  apiNoCreate: "Can't find Create key?",
+  apiLater: "Later",
+  apiLaterToast: (name, replacing) => (replacing ? `“${name}” keeps its current key` : `“${name}” isn't going live yet`),
+  apiLaterSub: (replacing) => (replacing ? "When you want to change it, tell your agent “change the live key”" : "When you're ready, tell your agent “continue going live”"),
+  apiAskTitle: "Ask an admin to create it",
+  apiAskWho: "Send this to whoever manages PonteX at your company",
+  apiAskText: (key) => `Could you create a PonteX key for me?\nIn the PonteX console, open API Keys and choose Create key.\nName it “${key}”.\nPlease leave the period limit empty, or the program stops when it is reached.\nPlease send it to me privately, not in a group chat. Thank you.`,
+  apiAskCopy: "Copy message",
+  apiGotTitle: "When you get the key, copy it and come back",
+  apiGotLead: (replacing) => (replacing ? "You can close this window. Tell your agent “change the live key” to reopen it." : "You can close this window. Tell your agent “continue going live” to reopen it."),
+  apiAskClose: "Close for now",
+  apiAskNone: "No key copied yet.\nOnce you get it, copy it and paste here.",
+  apiAskCut: "PonteX doesn't recognise this key. It may be incomplete.\nAsk the admin to send it again.",
+  apiBack: "Back",
+  apiSavedTitle: (name) => `The key for “${name}” is ready`,
+  apiSaved: (sure) => (sure ? "Key works and is saved" : "Key saved"),
+  apiSavedIp: "This key only works from certain networks, so it can be confirmed once the program is live.",
+  apiSavedHeard: "Your agent is carrying on. You can close this window.",
+  apiSavedTell: (replacing) => (replacing ? "Go back to your agent and say “update the live key”." : "Go back to your agent and say “continue going live”."),
+  apiChangeTitle: (name) => `Change the key for the live “${name}”`,
+  apiChangeLead: "Keep the old key on until the live program has switched.",
   mediaMcpNote: "Agents connected to PonteX have it on already. To use it in another agent, click that agent's icon on the right.",
   abilityNames: { image: "images", video: "video", transcription: "transcription", speech: "voiceover", music: "music" },
   mediaAll: "media generation",
@@ -1092,6 +1177,16 @@ export function pickLanguage(pref: string | null | undefined): T {
 /** 原因码 → 一句话。没有收录的原样给出，方便反馈。 */
 const REASONS: Record<string, [string, string]> = {
   KEY_FORMAT: ["请输入 px- 开头的 API Key。", "Enter an API key that starts with px-."],
+  PROJECT_GONE: ["这个项目已经移除了。\n想接回来，告诉 Agent 就行。", "This project was removed.\nTo reconnect it, just tell your agent."],
+  PROJECT_FOLDER_GONE: ["找不到这个项目的文件夹，可能移走了。\n请让 Agent 在现在的文件夹里重新接一次。", "The project folder can't be found. It may have moved.\nAsk your agent to connect it again from its current folder."],
+  KEY_STILL_NAME: ["现在复制的是名称，还没复制 Key。\n请在控制台点「创建」，再点「复制」。", "That's the name. The key isn't copied yet.\nIn the console, choose Create, then Copy."],
+  KEY_NOT_COPIED: ["还没复制到 Key。\n请在控制台点「复制」，再回来粘贴。", "No key copied yet.\nChoose Copy in the console, then come back and paste."],
+  KEY_IS_ONES: ["这是 PonteX One 正在用的 Key。\n请新建一把，单独给上线的程序用。", "PonteX One is using this key.\nCreate a separate one for the live program."],
+  KEY_CUT: ["PonteX 不认这把 Key，可能没复制完整，请再复制一次。\n页面已经关掉的话，再新建一把就行。", "PonteX doesn't recognise this key. It may be incomplete, so copy it again.\nIf the page is closed, just create another one."],
+  KEY_IS_ADMIN: ["这是管理密钥，不能给程序用。\n请点「创建密钥」新建一把。", "This is a management key. Programs can't use it.\nChoose Create key to make a new one."],
+  KEY_MANY: ["复制的内容里有好几把 Key。\n请只复制要用的那一把。", "There is more than one key in what you copied.\nCopy only the one you want."],
+  KEY_OFFLINE: ["没连上 PonteX，Key 还没有保存。\n请检查网络，再粘贴一次。", "Can't reach PonteX, so the key isn't saved yet.\nCheck your network, then paste again."],
+  ENV_TRACKED: ["现在保存，Key 会跟着代码一起传出去，所以没有保存。\n请告诉 Agent「把 .env.pontex 移出 git」，再回来粘贴。", "Saving now would share the key along with your code, so it wasn't saved.\nTell your agent “remove .env.pontex from git”, then paste again."],
   FOLDER_NAME_EMPTY: ["给文件夹起个名字。", "Give the folder a name."],
   FOLDER_NAME_CHARS: ["名字里不能有 \\ / : * ? \" < > | 这些符号。", "The name can't contain \\ / : * ? \" < > |."],
   FOLDER_NAME_DOT: ["名字不能以 . 开头，那样会变成隐藏文件夹。", "The name can't start with a dot (it would be hidden)."],
@@ -1169,6 +1264,18 @@ export function reason(t: T, code: string | null | undefined): string {
     return t.lang === "zh"
       ? `配置文件有语法错误，没有改动：${file}`
       : `The config file has a syntax error and was left alone: ${file}`;
+  }
+  // 设了额度的 Key 能用，但用完会停：不拦，说清后果和怎么办。
+  const capped = /^KEY_CAPPED:(day|week|month):(.+)$/.exec(code);
+  if (capped) {
+    const [, period, limit] = capped;
+    return t.lang === "zh"
+      ? `这把 Key 每${{ day: "天", week: "周", month: "月" }[period]}最多用 ◆${limit}，用完程序会停。\n不想让它停，请在控制台取消这个额度，或请管理员取消。`
+      : `This key stops at ◆${limit} per ${period}, and so will your program.\nTo keep it running, remove the limit in the console or ask an admin to.`;
+  }
+  if (code.startsWith("KEY_LACKS_MODEL:")) {
+    const model = code.slice("KEY_LACKS_MODEL:".length);
+    return t.lang === "zh" ? `这把 Key 用不了 ${model}。请在控制台给它开通，或换一把。` : `This key can't use ${model}. Enable it in the console or use another key.`;
   }
   const known = REASONS[code];
   if (known) return known[t.lang === "zh" ? 0 : 1];

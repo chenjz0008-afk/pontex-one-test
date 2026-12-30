@@ -84,7 +84,7 @@ pub async fn fetch(key: &Secret, etag: Option<&str>) -> Fetched {
     if let Some(etag) = etag {
         request = request.header("If-None-Match", etag);
     }
-    let Ok(response) = request.send().await else { return Fetched::Failed };
+    let Ok(response) = super::super::key::send(request).await else { return Fetched::Failed };
     match response.status().as_u16() {
         304 => Fetched::Same,
         404 => Fetched::None,

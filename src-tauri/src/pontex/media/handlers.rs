@@ -52,6 +52,10 @@ fn doing(ty: Type) -> &'static str {
         Type::Speech => "配音",
         Type::Transcription => "语音转文字",
         Type::Music => "配乐",
+        // 这三类归「AI API 接入」，媒体工具用不到。
+        Type::Text => "文字对话",
+        Type::Vision => "看图识别",
+        Type::Embedding => "向量",
     }
 }
 
@@ -581,7 +585,7 @@ pub fn abilities(list: &[Model]) -> Map<String, Value> {
 }
 
 pub async fn models(media: &Arc<Media>) -> Outcome {
-    let list = media.gateway()?.models().await?;
+    let list = super::gateway::Gateway::parse(&media.gateway()?.catalog().await?);
     let mut text = Vec::new();
     let mut data = Map::new();
     let mut types = Map::new();
@@ -672,7 +676,7 @@ fn line(g: &Generation) -> String {
 }
 
 /// 金额照控制台的写法：4 位小数；不足 ◆0.0001 的小额多显示几位，不显示成 0。
-pub(super) fn money(amount: f64) -> String {
+pub(crate) fn money(amount: f64) -> String {
     if amount > 0.0 && amount < 0.0001 {
         let text = format!("{amount:.8}");
         text.trim_end_matches('0').to_string()
@@ -754,7 +758,7 @@ fn audio_mime(path: &Path) -> Option<&'static str> {
     })
 }
 
-fn extension(path: &Path) -> String {
+pub(crate) fn extension(path: &Path) -> String {
     path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase()
 }
 
@@ -763,7 +767,7 @@ mod tests {
     use super::*;
 
     fn catalog(items: &[(&str, &str)]) -> Vec<Model> {
-        items.iter().map(|(id, m)| Model { id: id.to_string(), modality: m.to_string(), name: id.to_string(), aliases: vec![], price: None }).collect()
+        items.iter().map(|(id, m)| Model { id: id.to_string(), modality: m.to_string(), name: id.to_string(), aliases: vec![], price: None, tags: vec![] }).collect()
     }
 
     #[test]

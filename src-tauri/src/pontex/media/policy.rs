@@ -22,10 +22,18 @@ pub enum Type {
     Speech,
     Transcription,
     Music,
+    /// 下面三类只给「AI API 接入」用（程序运行时调模型），媒体生成不列。
+    Text,
+    Vision,
+    Embedding,
 }
 
 impl Type {
+    /// 媒体生成的五类。
     pub const ALL: [Type; 5] = [Type::Image, Type::Video, Type::Transcription, Type::Speech, Type::Music];
+    /// 「AI API 接入」能接的全部。
+    pub const API: [Type; 8] =
+        [Type::Text, Type::Vision, Type::Embedding, Type::Image, Type::Speech, Type::Transcription, Type::Video, Type::Music];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -34,6 +42,9 @@ impl Type {
             Type::Speech => "speech",
             Type::Transcription => "transcription",
             Type::Music => "music",
+            Type::Text => "text",
+            Type::Vision => "vision",
+            Type::Embedding => "embedding",
         }
     }
 
@@ -45,6 +56,9 @@ impl Type {
             Type::Speech => "配音",
             Type::Transcription => "语音转写",
             Type::Music => "音乐",
+            Type::Text => "文字",
+            Type::Vision => "看图识别",
+            Type::Embedding => "向量",
         }
     }
 
@@ -56,7 +70,14 @@ impl Type {
             Type::Speech => &["audio_speech"],
             Type::Transcription => &["audio_transcription"],
             Type::Music => &["music", "audio"],
+            Type::Text | Type::Vision => &["text"],
+            Type::Embedding => &["embedding"],
         }
+    }
+
+    /// 目录里的这个型号算不算这一类。看图识别 = 能收图片的文字型号（目录的能力标签 `image`）。
+    pub fn takes(self, model: &Model) -> bool {
+        self.modalities().contains(&model.modality.as_str()) && (self != Type::Vision || model.has("image"))
     }
 }
 
@@ -301,7 +322,7 @@ pub enum Source {
 
 impl Effective {
     pub fn new(config: &TypeConfig, catalog: &[Model], ty: Type) -> Self {
-        let available: Vec<&Model> = catalog.iter().filter(|m| ty.modalities().contains(&m.modality.as_str())).collect();
+        let available: Vec<&Model> = catalog.iter().filter(|m| ty.takes(m)).collect();
         let find = |written: &str| available.iter().find(|m| m.answers_to(written)).map(|m| (*m).clone());
         let mut recommended: Vec<Recommended> = Vec::new();
         for pick in &config.recommended {
@@ -491,7 +512,7 @@ mod tests {
     fn catalog(items: &[(&str, &str)]) -> Vec<Model> {
         items
             .iter()
-            .map(|(id, modality)| Model { id: id.to_string(), modality: modality.to_string(), name: id.to_string(), aliases: vec![], price: None })
+            .map(|(id, modality)| Model { id: id.to_string(), modality: modality.to_string(), name: id.to_string(), aliases: vec![], price: None, tags: vec![] })
             .collect()
     }
 

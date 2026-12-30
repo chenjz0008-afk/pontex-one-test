@@ -92,6 +92,8 @@ pub enum Pending {
     Skill { slug: String },
     /// `genre`：套件页上选中的片型，只用来换装好后的那句开场白。
     Collection { slug: String, genre: Option<String> },
+    /// 一个项目要上线了：请用户准备一把上线用的 Key。
+    ApiKey { project: String },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -845,8 +847,8 @@ async fn px_mcp_toggle(runtime: State<'_, Runtime>, id: String, agent: AgentId, 
     blocking(move || {
         worker.engine().mcp_toggle(&id, agent, enabled)?;
         // 用户动了 PonteX 内置工具的开关：从此归用户管，「还原到接入前」不替用户撤，也不再自动打开。
-        if id == super::media::MCP_ID {
-            super::media::setup::handed_over(&worker, agent);
+        if let Some(which) = media::setup::Builtin::of(&id) {
+            media::setup::handed_over(&worker, which, agent);
         }
         Ok(())
     })
@@ -865,8 +867,8 @@ async fn px_mcp_save(
     if name.is_empty() {
         return Err("MCP_NAME_EMPTY".into());
     }
-    // 内置的媒体 MCP 由 One 维护地址和凭据，只能按 Agent 开关。
-    if id.as_deref() == Some(media::MCP_ID) {
+    // 内置的 MCP 由 One 维护地址和凭据，只能按 Agent 开关。
+    if id.as_deref().and_then(media::setup::Builtin::of).is_some() {
         return Err("MCP_BUILTIN".into());
     }
     let core = runtime.core()?;
@@ -877,7 +879,7 @@ async fn px_mcp_save(
 
 #[tauri::command]
 async fn px_mcp_delete(runtime: State<'_, Runtime>, id: String) -> Result<(), String> {
-    if id == media::MCP_ID {
+    if media::setup::Builtin::of(&id).is_some() {
         return Err("MCP_BUILTIN".into());
     }
     let core = runtime.core()?;
@@ -909,6 +911,77 @@ async fn px_media_choices(runtime: State<'_, Runtime>) -> Result<Option<serde_js
 async fn px_media_pin(runtime: State<'_, Runtime>, kind: String, model: Option<String>) -> Result<(), String> {
     let media = runtime.media.get().cloned().ok_or("NOT_CONNECTED")?;
     blocking(move || media.pin(&kind, model)).await?
+}
+
+/// 填 Key 的窗口：给哪个系统的，是第一把还是换新的。
+#[tauri::command]
+async fn px_api_asking(runtime: State<'_, Runtime>, id: String) -> Result<super::api::Asking, String> {
+    let core = runtime.core()?;
+    blocking(move || super::api::registry::find(&core, &id).map(|p| super::api::Asking::new(&p)).ok_or("PROJECT_GONE".to_string())).await?
+}
+
+/// 填好以后窗口里要说的。
+#[derive(Serialize)]
+struct Filled {
+    /// 确认过能用。
+    sure: bool,
+    /// Agent 正在等：它会接着上线，不用用户回去说。
+    heard: bool,
+    /// Key 是对的，但有别的事要知道（设了额度、限制了网络……）：原因码。
+    note: Option<String>,
+}
+
+/// 存上线用的 Key，从用户复制的内容里认：`text` 是用户按粘贴键带来的，没有就读一次剪贴板。
+/// 存之前先查：不对的、没查成的都不存，说清下一步怎么做。One 自己这把不收：以后一换 Key，上线的程序就断了。
+#[tauri::command]
+async fn px_api_fill(runtime: State<'_, Runtime>, id: String, text: Option<String>, name: String) -> Result<Filled, String> {
+    let core = runtime.core()?;
+    let mine = core.stored_key().ok_or("NOT_CONNECTED")?;
+    let project = super::api::registry::find(&core, &id).ok_or("PROJECT_GONE")?;
+    let copied = match text {
+        Some(text) => text,
+        None => blocking(mcp::clipboard_text).await?.unwrap_or_default(),
+    };
+    let key = super::api::live::pick(&copied, &name)?;
+    if key == mine {
+        return Err("KEY_IS_ONES".into());
+    }
+    let (report, cap) = tokio::join!(key::check(&key), super::api::cap(key.clone()));
+    let why = report.reason.clone().unwrap_or_default();
+    if !report.usable {
+        match why.as_str() {
+            // 只许服务器的网络用：Key 是对的，在这台电脑上确认不了。
+            "IP_NOT_ALLOWED" => {}
+            "INVALID_API_KEY" => return Err("KEY_CUT".into()),
+            "NETWORK" | "TIMEOUT" | "BAD_RESPONSE" => return Err("KEY_OFFLINE".into()),
+            _ => return Err(why),
+        }
+    }
+    let has = |id: &String| report.models.iter().any(|m| m.id == *id || m.aliases.contains(id));
+    if let Some(missing) = project.models.values().find(|id| report.listed && !has(id)) {
+        return Err(format!("KEY_LACKS_MODEL:{missing}"));
+    }
+    let (worker, project) = (core.clone(), id.clone());
+    blocking(move || super::api::registry::fill(&worker, &project, &key)).await??;
+    forget_request(&runtime, &id);
+    let heard = runtime.media.get().is_some_and(|media| media.desk.saved(&id));
+    let sure = report.usable && report.listed;
+    let other = (!sure && !matches!(why.as_str(), "" | "NETWORK" | "TIMEOUT" | "BAD_RESPONSE")).then_some(why);
+    Ok(Filled { sure, heard, note: other.or(cap.map(|cap| format!("KEY_CAPPED:{cap}"))) })
+}
+
+/// 用户没填就关掉了窗口：正在等的 Agent 马上知道，不再等。
+#[tauri::command]
+fn px_api_later(runtime: State<'_, Runtime>, id: String) {
+    forget_request(&runtime, &id);
+    if let Some(media) = runtime.media.get() {
+        media.desk.later(&id);
+    }
+}
+
+/// 这个项目的窗口已经处理过了，排着的不再弹一次。
+fn forget_request(runtime: &Runtime, id: &str) {
+    lock(&runtime.pending).retain(|p| !matches!(p, Pending::ApiKey { project } if project == id));
 }
 
 /// 试着连一下：`ok` 能用、`login` 要先登录、`failed` 连不上（带原因）。
@@ -1439,6 +1512,12 @@ fn run_core(app: &AppHandle, core: Arc<Core>) {
     tauri::async_runtime::spawn(async move {
         // 本机媒体 MCP 先起来，第一次检测就能把它配进 Agent。
         if let Some(media) = Media::start(core.clone()).await {
+            let app = handle.clone();
+            media.on_ask(move |project| {
+                enqueue(&mut lock(&app.state::<Runtime>().pending), Pending::ApiKey { project });
+                show_main(&app);
+                let _ = app.emit(EVENT_SKILL, ());
+            });
             let _ = handle.state::<Runtime>().media.set(media);
         }
         loop {
@@ -1469,9 +1548,9 @@ pub fn run() {
     if std::env::args().nth(1).as_deref() == Some(update::INSTALL_ARG) {
         std::process::exit(update::supervise());
     }
-    // Agent 把 One 当作媒体 MCP 启动：只做转发，不起界面、不占单实例。
-    if std::env::args().any(|arg| arg == media::bridge::ARG) {
-        std::process::exit(media::bridge::run());
+    // Agent 把 One 当作内置 MCP 启动：只做转发，不起界面、不占单实例。
+    if let Some(which) = media::bridge::wanted(std::env::args()) {
+        std::process::exit(media::bridge::run(which));
     }
     let dir = upstream::device_dir();
     let _ = std::fs::create_dir_all(&dir);
@@ -1671,6 +1750,9 @@ pub fn run() {
             px_media_abilities,
             px_media_choices,
             px_media_pin,
+            px_api_asking,
+            px_api_fill,
+            px_api_later,
             px_pending_take,
             px_mcp_runtimes,
             px_clipboard_text,

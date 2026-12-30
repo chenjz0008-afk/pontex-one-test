@@ -155,6 +155,27 @@ section.hero { padding-top: 48px; }
 .detail dt:has(+ dd > .media-pick) { padding-top: 6px; }
 .media-about { display: block; margin-top: 3px; font-size: 12px; color: var(--ink-3); }
 .media-about.warn { color: var(--warn); }
+/* PonteX AI API 接入 */
+.lines > span { display: block; }
+.api-empty { margin-top: 16px; color: var(--ink-2); }
+.api-empty .copyable { margin: 8px 0; }
+/* 「上线还差一把 Key」窗口 */
+.api-steps { list-style: none; display: grid; gap: 8px; margin: 14px 0 0; padding: 0; }
+.api-steps > li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; padding: 13px 14px; border: 1px solid var(--line-2); border-radius: 8px; transition: border-color .15s, background-color .15s; }
+.api-steps > li.on { border-color: var(--brand); background: var(--info-bg); }
+.api-steps .num { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--fill); color: var(--ink-2); font-size: 12px; font-weight: 600; transition: background-color .15s, color .15s; }
+.api-steps .on .num { background: var(--brand); color: #fff; }
+.api-steps strong { display: block; margin-bottom: 3px; font-weight: 550; }
+.api-steps p { margin: 0; color: var(--ink-2); font-size: 13px; line-height: 1.65; }
+.api-steps .btn { margin-top: 10px; }
+.api-name { padding: 1px 7px; border-radius: 5px; background: var(--brand-soft); color: var(--brand-ink); font-weight: 550; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.api-steps .api-quote { margin-top: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); white-space: pre-line; user-select: text; -webkit-user-select: text; }
+.api-steps .api-bad, .api-bad { margin-top: 8px; color: var(--bad); font-size: 13px; line-height: 1.6; }
+.api-bad span { display: block; }
+/* 左下角的文字链接：和右边的按钮同一条中线 */
+.link.api-aside { margin: 0 auto 0 0; }
+.api-saved { display: flex; align-items: center; gap: 8px; font-weight: 550; }
+.api-saved .tick { display: grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: 50%; background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
 .note { color: var(--ink-3); font-size: 12.5px; margin-top: clamp(12px, 2.4cqh, 18px); line-height: 1.6; }
 /* 按意思分行写死的说明（输入 Key 页、媒体生成没开通）：一行一个意思，不靠浏览器折行 */
 .note .note-line { display: block; }

@@ -931,7 +931,7 @@ fn media_mcp_follows_what_the_user_connected() {
 
     // 没接入的 Gemini：用户自己在工具箱里打开（归用户），检测时不当成我们开的。
     core.engine().mcp_toggle(MCP_ID, AgentId::GeminiCli, true).unwrap();
-    setup::handed_over(&core, AgentId::GeminiCli);
+    setup::handed_over(&core, setup::Builtin::Media, AgentId::GeminiCli);
     ensure(&core, exe).unwrap();
     assert!(has_media(&b, GSET));
     assert!(!core.media_state().auto.contains(&AgentId::GeminiCli));
@@ -939,7 +939,7 @@ fn media_mcp_follows_what_the_user_connected() {
     // 用户在工具箱里动过 Codex 的开关（关了又开）：归用户，还原到接入前时不撤。
     core.engine().mcp_toggle(MCP_ID, AgentId::Codex, false).unwrap();
     core.engine().mcp_toggle(MCP_ID, AgentId::Codex, true).unwrap();
-    setup::handed_over(&core, AgentId::Codex);
+    setup::handed_over(&core, setup::Builtin::Media, AgentId::Codex);
     ok(core.disconnect(Some(AgentId::Codex)).remove(0));
     assert!(has_media(&b, CODEX), "用户自己开的不撤");
 
@@ -955,7 +955,7 @@ fn media_mcp_follows_what_the_user_connected() {
 
     // 用户关掉的，之后怎么检测都不再打开。
     core.engine().mcp_toggle(MCP_ID, AgentId::GrokBuild, false).unwrap();
-    setup::handed_over(&core, AgentId::GrokBuild);
+    setup::handed_over(&core, setup::Builtin::Media, AgentId::GrokBuild);
     ensure(&core, exe).unwrap();
     assert!(!has_media(&b, GROK));
 
@@ -1617,7 +1617,7 @@ fn a_real_mcp_client_makes_an_image_and_a_video() {
         let _ = client.cancel().await;
 
         // Agent 实际走的路：桥接进程读 One 的私有状态拿到端口和令牌，把调用转过去。
-        let bridged = super::media::bridge::forward(json!({
+        let bridged = super::media::bridge::forward(super::media::setup::Builtin::Media, json!({
             "jsonrpc": "2.0", "id": 7, "method": "tools/call",
             "params": { "name": "pontex_get_generation", "arguments": {} }
         }))
@@ -1954,4 +1954,469 @@ fn opening_an_agent_is_remembered_and_capped() {
     assert!((codex.usage - 30.0).abs() < 0.01, "只留最近 30 次：{}", codex.usage);
     let claude = core.snapshot().agents.into_iter().find(|a| a.id == AgentId::ClaudeCode).unwrap();
     assert_eq!(claude.usage, 0.0);
+}
+
+// ---------- PonteX AI API 接入 ----------
+
+/// 假网关收到的调用：方法和路径、请求头、内容。
+type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, axum::http::HeaderMap, Vec<u8>)>>>;
+
+/// 假网关：目录带价格和标签；流式回复分几段发；转写回收到的字节数；`gone-model` 一律拒。
+async fn fake_api_gateway(key: &'static str) -> (String, Seen) {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use axum::response::IntoResponse;
+    use futures::StreamExt as _;
+
+    let seen: Seen = Default::default();
+    let log = seen.clone();
+    let app = axum::Router::new().fallback(move |request: Request<Body>| {
+        let log = log.clone();
+        async move {
+            let (parts, body) = request.into_parts();
+            let bytes = axum::body::to_bytes(body, 32 << 20).await.unwrap().to_vec();
+            let path = parts.uri.path().to_string();
+            let line = format!("{} {}", parts.method, parts.uri);
+            log.lock().unwrap().push((line, parts.headers.clone(), bytes.clone()));
+            let failed = |status: StatusCode, reason: &'static str| (status, [("x-pontex-reason", reason)], axum::Json(json!({ "error": { "message": reason } }))).into_response();
+            if parts.headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(&format!("Bearer {key}")) {
+                return failed(StatusCode::UNAUTHORIZED, "INVALID_API_KEY");
+            }
+            let model = |id: &str, modality: &str, tags: &[&str], input: &str, output: &str| {
+                json!({ "id": id, "modality": modality, "tags": tags,
+                    "pricing": [{ "channel_name": "PonteX", "metering": "token", "price": { "per_million": { "input": input, "output": output } } }] })
+            };
+            let all = ["tools", "structured_output", "image", "file"];
+            match path.as_str() {
+                "/v1/models" | "/models" => axum::Json(json!({ "data": [
+                    model("openai/gpt-6-luna", "text", &all, "0.032", "0.16"),
+                    model("openai/gpt-5.6-luna", "text", &all, "0.064", "0.384"),
+                    model("openai/gpt-6.2-sol", "text", &all, "0.64", "3.2"),
+                    model("z-ai/glm-5.3", "text", &["tools"], "0.8568", "4.213"),
+                    model("openai/gpt-image-2", "image", &[], "4", "24"),
+                ] })).into_response(),
+                "/v1/chat/completions" | "/chat/completions" => {
+                    let body: Value = serde_json::from_slice(&bytes).unwrap();
+                    if body["model"] == "gone-model" {
+                        return failed(StatusCode::NOT_FOUND, "MODEL_NOT_FOUND");
+                    }
+                    if body["stream"] == true {
+                        let parts = futures::stream::iter(["data: {\"n\":1}\n\n", "data: {\"n\":2}\n\n", "data: [DONE]\n\n"]).then(|part| async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                            Ok::<_, std::io::Error>(part)
+                        });
+                        return ([("content-type", "text/event-stream"), ("access-control-allow-origin", "*")], Body::from_stream(parts)).into_response();
+                    }
+                    axum::Json(json!({ "choices": [{ "message": { "content": "{\"no\":\"SH-1\",\"total\":3}" }, "finish_reason": "stop" }] })).into_response()
+                }
+                "/v1/audio/transcriptions" => axum::Json(json!({ "text": bytes.len().to_string() })).into_response(),
+                _ if path.starts_with("/v1/usage/one-api-try-") => {
+                    axum::Json(json!({ "status": "charged", "outcome": "success", "charged_amount": "0.00010000", "model": "openai/gpt-6-luna" })).into_response()
+                }
+                _ => failed(StatusCode::NOT_FOUND, "NOT_FOUND"),
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (origin, seen)
+}
+
+/// 「在 ERP 里识别送货单」从头到尾：Agent 查型号 → 试一张 → 接进项目 → 用户的程序经本机调用 → 出错能查。
+#[test]
+#[serial_test::serial]
+fn an_erp_gets_picture_reading_without_the_key_ever_reaching_the_agent() {
+    use rmcp::model::{CallToolRequestParam, ClientInfo};
+    use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+    use rmcp::transport::StreamableHttpClientTransport;
+    use rmcp::ServiceExt;
+
+    let b = Box_::new();
+    let core = std::sync::Arc::new(b.core(&[AgentId::ClaudeCode]));
+    connect(&core, K1);
+    b.put("erp/requirements.txt", "fastapi\nopenai\n");
+    b.put("erp/.env", "DB_URL=postgres://x\n");
+    b.put("erp/note.png", "\u{1}fake png");
+    let dir = b.path("erp");
+    let read = |rel: &str| fs::read_to_string(dir.join(rel)).unwrap();
+    tauri::async_runtime::block_on(async {
+        let (gateway, seen) = fake_api_gateway(K1).await;
+        let _env = crate::test_support::EnvVars::new().set("PONTEX_ONE_DEV_API", &gateway);
+        let media = super::media::Media::start(core.clone()).await.expect("没起来");
+        let asked: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let heard = asked.clone();
+        media.on_ask(move |id| heard.lock().unwrap().push(id));
+        let state = core.media_state();
+        let local = format!("http://127.0.0.1:{}", state.port.unwrap());
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let transport = StreamableHttpClientTransport::with_client(
+            http.clone(),
+            StreamableHttpClientTransportConfig::with_uri(format!("{local}/mcp/api")).auth_header(state.token.unwrap()),
+        );
+        let client = ClientInfo::default().serve(transport).await.expect("握手失败");
+        assert!(client.peer_info().unwrap().instructions.as_ref().unwrap().contains("ERP"));
+        let tools = client.list_all_tools().await.unwrap();
+        assert_eq!(tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(), ["pontex_api_models", "pontex_api_try", "pontex_api_setup", "pontex_api_check"]);
+        // 回给 Agent 的每一句都不能带真实 Key。
+        let ask = |name: &'static str, args: Value| {
+            let client = &client;
+            async move {
+                let reply = client.call_tool(CallToolRequestParam { name: name.into(), arguments: args.as_object().cloned() }).await.unwrap();
+                let whole = serde_json::to_string(&reply).unwrap();
+                assert!(!whole.contains(K1), "{name} 把 Key 带给了 Agent");
+                (reply.is_error == Some(true), reply.content[0].as_text().unwrap().text.clone(), reply.structured_content.unwrap_or_default())
+            }
+        };
+
+        // 推荐：识图推荐 PonteX 供应的，说清怎么接。
+        let (bad, text, data) = ask("pontex_api_models", json!({ "type": "vision" })).await;
+        assert!(!bad && text.contains("★ openai/gpt-6-luna") && text.contains("PonteX 供应") && text.contains("JSON Schema"), "{text}");
+        assert!(text.contains("识别一张约 ◆0.00014") && data["types"]["vision"]["recommended"][0]["estimate"]["each"].as_f64().unwrap() > 0.0, "{text}");
+        assert_eq!(data["types"]["vision"]["default"], "openai/gpt-6-luna");
+        assert!(!text.contains("glm-5.3"), "只收文字的不能推荐来识图：{text}");
+
+        // 试一张，带格式检查和实际费用。
+        let schema = json!({ "type": "object", "required": ["no", "total"], "properties": { "no": { "type": "string" }, "total": { "type": "number" } } });
+        let (bad, text, data) = ask("pontex_api_try", json!({ "type": "vision", "prompt": "提取单号和数量", "files": [dir.join("note.png")], "json_schema": schema })).await;
+        assert!(!bad && text.contains("格式：合格") && text.contains("花了 ◆0.0001，照这样 1 万张约 ◆1"), "{text}");
+        assert_eq!(data["results"][0]["fits_schema"], true);
+
+        // 接进项目：只写口令，用户自己的那行不动。
+        let args = json!({ "project_dir": dir, "name": "ERP", "models": { "vision": "recommended" } });
+        let (bad, text, data) = ask("pontex_api_setup", args.clone()).await;
+        assert!(!bad && data["connected"] == true && text.contains("接好了"), "{text}");
+        assert!(text.contains("PONTEX_VISION_MODEL") && text.contains("openai/gpt-5.6-luna"), "代码里有型号变量和备选：{text}");
+        let env = read(".env");
+        assert!(env.starts_with("DB_URL=postgres://x\n") && env.contains(&format!("PONTEX_BASE_URL={local}")) && env.contains("PONTEX_VISION_MODEL=openai/gpt-6-luna"), "{env}");
+        assert!(!env.contains(K1));
+        assert!(!read(".env.example").contains("pxl_"));
+        ask("pontex_api_setup", args).await;
+        assert_eq!(read(".env"), env, "再接一次不变样");
+        assert_eq!(core.api_state().projects[0].name, "ERP", "用系统的名字，不用文件夹名");
+        // 同事在 `.env.example` 里换过型号：跟着项目走，不各用各的；自己写明了要换的才换。
+        let shared = read(".env.example");
+        fs::write(dir.join(".env.example"), shared.replace("openai/gpt-6-luna", "openai/gpt-5.6-luna")).unwrap();
+        ask("pontex_api_setup", json!({ "project_dir": dir })).await;
+        assert!(read(".env").contains("PONTEX_VISION_MODEL=openai/gpt-5.6-luna"));
+        ask("pontex_api_setup", json!({ "project_dir": dir, "models": { "vision": "openai/gpt-6-luna" } })).await;
+        assert_eq!((read(".env"), read(".env.example")), (env.clone(), shared.clone()));
+        assert!(asked.lock().unwrap().is_empty(), "在本机运行的不用打扰用户");
+
+        // 用户的程序：口令换成真实 Key，别的凭据不带出去，请求号认得出项目。
+        let project = core.api_state().projects[0].clone();
+        assert!(env.contains(&project.token));
+        seen.lock().unwrap().clear();
+        let post = |path: &str| http.post(format!("{local}{path}")).header("cookie", "a=b");
+        let reply = post("/v1/chat/completions").bearer_auth(&project.token).json(&json!({ "model": "openai/gpt-6-luna", "messages": [] })).send().await.unwrap();
+        assert_eq!(reply.status(), 200);
+        let id = reply.headers()["x-pontex-request-id"].to_str().unwrap().to_string();
+        assert!(id.starts_with(&format!("one-api-{}-", project.id)), "{id}");
+        {
+            let seen = seen.lock().unwrap();
+            let (_, headers, _) = &seen[0];
+            assert_eq!(headers["authorization"], format!("Bearer {K1}"));
+            assert!(headers.get("cookie").is_none() && headers["x-pontex-request-id"] == id.as_str());
+            assert!(!format!("{headers:?}").contains("pxl_"), "口令不带出去");
+        }
+
+        // 流式：一段一段到，不是攒齐了才给；不放行网页。
+        let started = std::time::Instant::now();
+        let mut stream = post("/v1/chat/completions").header("x-api-key", &project.token).json(&json!({ "model": "m", "stream": true })).send().await.unwrap();
+        assert!(stream.headers().get("access-control-allow-origin").is_none());
+        let first = stream.chunk().await.unwrap().unwrap();
+        let early = started.elapsed();
+        let mut rest = Vec::new();
+        while let Some(part) = stream.chunk().await.unwrap() {
+            rest.extend_from_slice(&part);
+        }
+        assert!(first.starts_with(b"data: {\"n\":1}") && rest.ends_with(b"data: [DONE]\n\n"));
+        assert!(started.elapsed() - early >= std::time::Duration::from_millis(200), "应该边收边给");
+
+        // 大文件上传原样过去。
+        let big = vec![7u8; 5 << 20];
+        let text = post("/v1/audio/transcriptions").bearer_auth(&project.token).body(big.clone()).send().await.unwrap().json::<Value>().await.unwrap();
+        assert_eq!(text["text"], big.len().to_string());
+
+        // 进不来的：没口令、网页、不该开的接口。都没有发到 PonteX。
+        let before = seen.lock().unwrap().len();
+        assert_eq!(post("/v1/chat/completions").json(&json!({})).send().await.unwrap().status(), 401);
+        assert_eq!(post("/v1/chat/completions").bearer_auth(&project.token).header("origin", "https://evil.example").json(&json!({})).send().await.unwrap().status(), 403);
+        for path in ["/v1/keys", "/v1/credits", "/v1/models/../keys"] {
+            assert_eq!(http.get(format!("{local}{path}")).bearer_auth(&project.token).send().await.unwrap().status(), 404, "{path}");
+        }
+        assert_eq!(seen.lock().unwrap().len(), before);
+
+        // 出错：状态码和原因原样给程序，`check` 说得出怎么改。
+        let gone = post("/v1/chat/completions").bearer_auth(&project.token).json(&json!({ "model": "gone-model" })).send().await.unwrap();
+        assert_eq!((gone.status().as_u16(), gone.headers()["x-pontex-reason"].to_str().unwrap()), (404, "MODEL_NOT_FOUND"));
+        let (bad, text, data) = ask("pontex_api_check", json!({ "project_dir": dir })).await;
+        assert!(!bad && text.contains("配置没问题") && text.contains("最近失败的调用") && text.contains("pontex_api_models"), "{text}");
+        assert_eq!(data["project"]["ok"], true);
+
+        // 移除：口令马上作废，只去掉我们那一段；接回来不用再选型号，并且确认能连通。
+        let (bad, text, _) = ask("pontex_api_setup", json!({ "project_dir": dir, "remove": true })).await;
+        assert!(!bad && text.contains("代码没有动") && !text.contains("控制台"), "没上线过的不提上线的事：{text}");
+        assert_eq!(read(".env"), "DB_URL=postgres://x\n");
+        assert_eq!(read(".env.example"), shared, "跟着代码给同事用的说明不动");
+        assert_eq!(post("/v1/chat/completions").bearer_auth(&project.token).json(&json!({})).send().await.unwrap().status(), 401);
+        let (_, text, data) = ask("pontex_api_setup", json!({ "project_dir": dir })).await;
+        assert!(data["connected"] == true && read(".env").contains("PONTEX_VISION_MODEL=openai/gpt-6-luna"), "{text}");
+        let project = core.api_state().projects[0].clone();
+
+        // 断开 Key：程序得到说得清的错误，不会挂着。
+        core.disconnect(None);
+        let off = post("/v1/chat/completions").bearer_auth(&project.token).json(&json!({})).send().await.unwrap();
+        assert_eq!(off.headers()["x-pontex-reason"], "ONE_NOT_CONNECTED");
+    });
+}
+
+/// 要上线：Agent 拿不到 Key，One 打开窗口，用户填好了 Agent 接着做。
+/// 上线用的单独一份，本机正在用的始终不受影响；换一把时原来那把先留着；移除不碰已经上线的。
+#[test]
+#[serial_test::serial]
+fn going_live_waits_for_the_user_and_never_touches_the_local_setup() {
+    use super::api::registry;
+    let b = Box_::new();
+    let core = std::sync::Arc::new(b.core(&[AgentId::ClaudeCode]));
+    connect(&core, K1);
+    b.put("shop/package.json", r#"{"dependencies":{"openai":"^6"}}"#);
+    b.put("shop/.env", "PORT=3000\n");
+    b.put("shop/.gitignore", ".env\n");
+    let dir = b.path("shop");
+    tauri::async_runtime::block_on(async {
+        let (gateway, _) = fake_api_gateway(K1).await;
+        let _env = crate::test_support::EnvVars::new().set("PONTEX_ONE_DEV_API", &gateway);
+        let media = super::media::Media::start(core.clone()).await.expect("没起来");
+        let asked: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let heard = asked.clone();
+        media.on_ask(move |id| heard.lock().unwrap().push(id));
+        let state = core.media_state();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let setup = |args: Value| {
+            let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "pontex_api_setup", "arguments": args } });
+            let request = http
+                .post(format!("http://127.0.0.1:{}/mcp/api", state.port.unwrap()))
+                .bearer_auth(state.token.clone().unwrap())
+                .header("accept", "application/json, text/event-stream")
+                .json(&call);
+            async move {
+                let reply = request.send().await.unwrap().text().await.unwrap();
+                assert!(!reply.contains(K1) && !reply.contains(K2), "Key 带给了 Agent：{reply}");
+                let line = reply.lines().find_map(|l| l.strip_prefix("data: ")).unwrap_or(&reply);
+                let result = serde_json::from_str::<Value>(line).unwrap()["result"].clone();
+                (result["content"][0]["text"].as_str().unwrap().to_string(), result["structuredContent"].clone())
+            }
+        };
+        let live = || setup(json!({ "project_dir": dir, "go_live": true }));
+
+        // 第一次接就说要上线：先在本机接好、给代码，不急着要 Key。
+        let (text, _) = setup(json!({ "project_dir": dir, "name": " 仓库\n管理 ", "go_live": true, "models": { "text": "recommended" } })).await;
+        assert!(text.contains("```") && text.contains("先把功能做好") && asked.lock().unwrap().is_empty(), "{text}");
+        let local = b.read("shop/.env");
+        assert!(local.contains("127.0.0.1") && local.contains("pxl_"));
+        let project = core.api_state().projects.remove(0);
+        assert_eq!(project.name, "仓库 管理");
+
+        // 真要上线：打开窗口等着；没填就接着等，窗口不重复弹；本机的一个字没动。
+        for _ in 0..2 {
+            let (text, data) = live().await;
+            assert!(data["live"] == "waiting" && text.contains("再调一次"), "{text}");
+        }
+        assert_eq!(*asked.lock().unwrap(), [project.id.clone()]);
+        assert_eq!(b.read("shop/.env"), local);
+        assert!(!dir.join(".env.pontex").exists() && !super::api::Asking::new(&project).replacing);
+
+        // 用户填好了：正在等的马上接着做，告诉 Agent 怎么带过去，不给它看 Key。
+        let own = core.stored_key().unwrap();
+        let ((text, data), heard) = tokio::join!(live(), async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            registry::fill(&core, &project.id, &own).unwrap();
+            media.desk.saved(&project.id)
+        });
+        assert!(heard && data["live"] == "ready" && text.contains(".env.pontex") && text.contains("--env-file") && text.contains("不要建议给 Key 设额度"), "{text}");
+        let file = b.read("shop/.env.pontex");
+        assert!(file.contains(&format!("PONTEX_API_KEY={K1}")) && file.contains("PONTEX_BASE_URL=https://api.ponte-x.com\n") && file.contains("PONTEX_TEXT_MODEL="), "{file}");
+        assert!(!file.contains("127.0.0.1") && !file.contains("pxl_"));
+        assert_eq!(b.read("shop/.env"), local);
+        assert_eq!(b.read("shop/.gitignore"), ".env\n.env.pontex\n");
+        // 填过的不再问。
+        assert_eq!(live().await.1["live"], "ready");
+        assert_eq!(asked.lock().unwrap().len(), 1);
+
+        // 再接一类：上线用的那份也跟上，Key 不丢。
+        setup(json!({ "project_dir": dir, "models": { "vision": "recommended" } })).await;
+        let file = b.read("shop/.env.pontex");
+        assert!(file.contains("PONTEX_VISION_MODEL=") && file.contains(K1), "{file}");
+
+        // 要换一把：重新打开窗口；没填之前原来那把还在，填好了才换，并交代先更新、后停用。
+        let change = || setup(json!({ "project_dir": dir, "new_key": true }));
+        assert_eq!(change().await.1["live"], "waiting");
+        // 又不想换了：说的是「先不换」，不是「先不上线」；原来那把照用。
+        let ((text, data), ()) = tokio::join!(change(), async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            media.desk.later(&project.id);
+        });
+        assert!(data["live"] == "later" && text.contains("先不换") && b.read("shop/.env.pontex") == file, "{text}");
+        assert_eq!(change().await.1["live"], "waiting");
+        assert!(asked.lock().unwrap().len() == 3 && b.read("shop/.env.pontex") == file && super::api::Asking::new(&project).replacing);
+        let ((text, data), ()) = tokio::join!(change(), async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            registry::fill(&core, &project.id, &key::parse(K2).unwrap()).unwrap();
+            media.desk.saved(&project.id);
+        });
+        assert!(data["live"] == "ready" && text.contains("再请用户到控制台停用原来那把"), "{text}");
+        assert!(b.read("shop/.env.pontex").contains(K2));
+        // 存着的那把已经不能用（这个网关不认 K2）：不带着坏 Key 上线，自动再请用户准备一把。
+        let ((text, data), ()) = tokio::join!(live(), async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            media.desk.later(&project.id);
+        });
+        assert!(data["live"] == "later" && text.contains("先不上线"), "用户说以后再说，马上告诉 Agent：{text}");
+        assert_eq!(asked.lock().unwrap().len(), 4);
+
+        // 移除：本机的清掉，已经上线的那份不动。接回来不用再选型号。
+        let file = b.read("shop/.env.pontex");
+        let (text, data) = setup(json!({ "project_dir": dir, "remove": true })).await;
+        assert!(data["removed"] == true && data["live_untouched"] == true && text.contains("照常运行"), "{text}");
+        assert_eq!((b.read("shop/.env").as_str(), b.read("shop/.env.pontex")), ("PORT=3000\n", file));
+        assert!(core.api_state().projects.is_empty());
+        assert_eq!(setup(json!({ "project_dir": dir, "remove": true })).await.1["removed"], false);
+        let (text, data) = setup(json!({ "project_dir": dir })).await;
+        assert!(data["connected"] == true && data["models"].as_object().unwrap().len() == 2, "{text}");
+        let port = state.port.unwrap();
+        registry::follow_port(&core, port + 1);
+        assert!(b.read("shop/.env").contains(&format!("127.0.0.1:{}", port + 1)));
+
+        // 用户自己在 `.env` 里写了 Key 的：不再要一把。
+        b.put("shop/.env", &format!("PONTEX_API_KEY={K1}\n"));
+        assert_eq!(live().await.1["live"], "own_key");
+        assert_eq!(asked.lock().unwrap().len(), 4);
+    });
+}
+
+/// 真实网关跑一遍「AI API 接入」：`PONTEX_TEST_KEY`、`PONTEX_LIVE_IMAGE`（一张送货单）。
+/// 只用 gpt-6-luna 和最便宜的向量型号，全部加起来约 ◆0.002；不调用 Claude。
+#[test]
+#[ignore = "要测试 Key，手动跑"]
+#[serial_test::serial]
+fn live_api_mcp_through_the_real_gateway() {
+    let raw = std::env::var("PONTEX_TEST_KEY").expect("需要 PONTEX_TEST_KEY");
+    let image = PathBuf::from(std::env::var("PONTEX_LIVE_IMAGE").expect("需要 PONTEX_LIVE_IMAGE"));
+    const MODEL: &str = "openai/gpt-6-luna";
+    let b = Box_::new();
+    let core = std::sync::Arc::new(b.core(&[]));
+    let secret = key::parse(&raw).expect("测试 Key 格式不对");
+    b.put("erp/requirements.txt", "fastapi\nopenai\n");
+    let dir = b.path("erp");
+    tauri::async_runtime::block_on(async {
+        let report = key::check(&secret).await;
+        assert!(report.usable, "测试 Key 不可用：{:?}", report.reason);
+        core.connect(&secret, &report, &[]);
+        let media = super::media::Media::start(core.clone()).await.expect("没起来");
+        let state = core.media_state();
+        let local = format!("http://127.0.0.1:{}", state.port.unwrap());
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let rpc = |which: &'static str, method: &'static str, params: Value| {
+            let (http, url, token) = (http.clone(), format!("{local}{which}"), state.token.clone().unwrap());
+            let raw = raw.trim().to_string();
+            async move {
+                let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+                let text = http.post(url).bearer_auth(token).header("accept", "application/json, text/event-stream").json(&body).send().await.unwrap().text().await.unwrap();
+                assert!(!text.contains(&raw), "Key 泄漏给了 Agent");
+                let line = text.lines().find_map(|l| l.strip_prefix("data: ")).unwrap_or(&text);
+                serde_json::from_str::<Value>(line).unwrap()["result"].clone()
+            }
+        };
+        let ask = |name: &'static str, args: Value| rpc("/mcp/api", "tools/call", json!({ "name": name, "arguments": args }));
+
+        // 免费：推荐、接入（会真的列一次型号）。
+        let models = ask("pontex_api_models", json!({ "type": "vision" })).await;
+        println!("—— 推荐 ——\n{}", models["content"][0]["text"].as_str().unwrap());
+        assert_eq!(models["structuredContent"]["types"]["vision"]["default"], MODEL);
+        let setup = ask("pontex_api_setup", json!({ "project_dir": dir, "models": { "vision": "recommended", "embedding": "recommended" } })).await;
+        println!("—— 接入 ——\n{}", setup["content"][0]["text"].as_str().unwrap());
+        assert_eq!(setup["structuredContent"]["connected"], true);
+        let token = core.api_state().projects[0].token.clone();
+
+        // 该不该用、用哪个：两个内置 MCP 的工具一起给，看型号自己选谁。
+        let mut tools = Vec::new();
+        for which in ["/mcp/api", "/mcp"] {
+            for tool in rpc(which, "tools/list", json!({})).await["tools"].as_array().unwrap() {
+                tools.push(json!({ "type": "function", "function": { "name": tool["name"], "description": tool["description"], "parameters": tool["inputSchema"] } }));
+            }
+        }
+        // 真的 Agent 手里还有改文件的工具：不给的话，型号没得选才会乱调。
+        for (name, description) in [("read_file", "读项目里的文件"), ("edit_file", "修改项目里的文件")] {
+            tools.push(json!({ "type": "function", "function": { "name": name, "description": description, "parameters": { "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" } }, "required": ["path"] } } }));
+        }
+        let cases: [(&str, Option<(&str, Option<&str>)>); 6] = [
+            ("我在用 FastAPI 做一个 ERP，想加个功能：仓库拍送货单上传，自动把单号、商品、数量录进系统，每天大概 200 张。怎么做？", Some(("pontex_api_models", Some("vision")))),
+            ("进销存里要能识别供应商发来的发票图片，把金额和税号存进数据库，帮我做。", Some(("pontex_api_models", Some("vision")))),
+            ("给我们官网加一个能回答产品问题的智能客服", Some(("pontex_api_models", None))),
+            ("I'm building a CRM and want to auto-summarize customer calls notes. Which LLM API should I use?", Some(("pontex_api_models", Some("text")))),
+            ("帮我画一张春节促销海报，直接给我图片", Some(("pontex_generate_image", None))),
+            ("把登录页的按钮改成圆角，间距调大一点", None),
+        ];
+        let replies = futures::future::join_all(cases.iter().map(|(said, _)| {
+            let body = json!({ "model": MODEL, "max_tokens": 1500, "tools": tools, "messages": [
+                { "role": "system", "content": "你是一个写代码的 Agent，正在用户的项目文件夹里工作。需要时调用工具，否则直接说你打算怎么改。" },
+                { "role": "user", "content": said } ] });
+            let request = http.post(format!("{local}/v1/chat/completions")).bearer_auth(&token).json(&body);
+            async move { request.send().await.unwrap() }
+        }))
+        .await;
+        let mut wrong = Vec::new();
+        for ((said, wanted), reply) in cases.iter().zip(replies) {
+            let id = reply.headers()["x-pontex-request-id"].to_str().unwrap().to_string();
+            let body: Value = reply.json().await.unwrap();
+            let call = &body["choices"][0]["message"]["tool_calls"][0]["function"];
+            let args: Value = call["arguments"].as_str().and_then(|a| serde_json::from_str(a).ok()).unwrap_or_default();
+            println!("—— {said}\n   → {} {args}（{id}）", call["name"].as_str().unwrap_or("不调用"));
+            let right = match wanted {
+                None => !call["name"].as_str().unwrap_or_default().starts_with("pontex_"),
+                Some((name, ty)) => call["name"] == *name && ty.is_none_or(|ty| args["type"] == ty),
+            };
+            if !right {
+                wrong.push(format!("{said} → {call} {body}"));
+            }
+        }
+
+        // 照着推荐说：把工具的回答交回去，看它对用户说的话。
+        let args = json!({ "type": "vision", "per_day": 200 });
+        let advice = ask("pontex_api_models", args.clone()).await;
+        let body = json!({ "model": MODEL, "max_tokens": 1500, "tools": tools, "messages": [
+            { "role": "system", "content": "你是一个写代码的 Agent，正在用户的项目文件夹里工作。" },
+            { "role": "user", "content": cases[0].0 },
+            { "role": "assistant", "content": null, "tool_calls": [{ "id": "c1", "type": "function", "function": { "name": "pontex_api_models", "arguments": args.to_string() } }] },
+            { "role": "tool", "tool_call_id": "c1", "content": advice["content"][0]["text"] } ] });
+        let reply: Value = http.post(format!("{local}/v1/chat/completions")).bearer_auth(&token).json(&body).send().await.unwrap().json().await.unwrap();
+        let message = &reply["choices"][0]["message"];
+        println!("—— 对用户说 ——\n{}\n   接着调用：{}", message["content"].as_str().unwrap_or("（没说话）"), message["tool_calls"]);
+        let told = message["content"].as_str().unwrap_or_default();
+        for must in ["gpt-6-luna", "0.00014", "0.79", "0.00033"] {
+            if !told.contains(must) {
+                wrong.push(format!("对用户没说 {must}：{told}"));
+            }
+        }
+        if told.to_lowercase().contains("token") || told.contains("路径") || told.chars().count() > 260 {
+            wrong.push(format!("对用户说得太多：{told}"));
+        }
+
+        // 识图：走本机通道，固定字段 + 备选型号。
+        let schema = json!({ "type": "object", "additionalProperties": false, "required": ["no", "supplier", "items"], "properties": {
+            "no": { "type": ["string", "null"] }, "supplier": { "type": ["string", "null"] },
+            "items": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["name", "quantity"], "properties": { "name": { "type": "string" }, "quantity": { "type": "number" } } } } } });
+        let tried = ask("pontex_api_try", json!({ "type": "vision", "prompt": "提取送货单里的单号、供应商、每个商品和数量。图里没有的填 null。", "files": [image], "json_schema": schema })).await;
+        println!("—— 识图 ——\n{}", tried["content"][0]["text"].as_str().unwrap());
+        assert_eq!(tried["structuredContent"]["results"][0]["fits_schema"], true, "{tried}");
+        let similar = ask("pontex_api_try", json!({ "type": "embedding", "prompt": "送货单\n发货单据\n今天天气不错" })).await;
+        println!("—— 向量 ——\n{}", similar["content"][0]["text"].as_str().unwrap());
+        assert_eq!(similar["isError"], false);
+        let check = ask("pontex_api_check", json!({ "project_dir": dir })).await;
+        println!("—— 检查 ——\n{}", check["content"][0]["text"].as_str().unwrap());
+        assert_eq!(check["structuredContent"]["project"]["ok"], true);
+        drop(media);
+        assert!(wrong.is_empty(), "选错了工具：\n{}", wrong.join("\n"));
+    });
 }

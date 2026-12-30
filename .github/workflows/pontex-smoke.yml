@@ -75,19 +75,21 @@ jobs:
           Start-Sleep 25
           Say "alive: $(-not $app.HasExited)  title: $((Get-Process -Id $app.Id -ErrorAction SilentlyContinue).MainWindowTitle)"
           Shot 'window'
-          # 媒体 MCP：Agent 以标准输入输出启动 `pontex-one.exe --pontex-mcp`，GUI 程序也要能收发。不联网、不需要 Key。
-          $psi = New-Object System.Diagnostics.ProcessStartInfo $exe, '--pontex-mcp'
-          $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true
-          $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
-          $bridge = [System.Diagnostics.Process]::Start($psi)
-          $bridge.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}')
-          $bridge.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
-          $bridge.StandardInput.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/list"}')
-          $bridge.StandardInput.Close()
-          $answer = $bridge.StandardOutput.ReadToEnd(); $null = $bridge.WaitForExit(20000)
-          $answer | Out-File -Encoding utf8 out\mcp.jsonl
-          $tools = ($answer -split "`n" | Where-Object { $_ -match '"id":2' } | ConvertFrom-Json).result.tools.name
-          Say "media mcp tools: $(@($tools).Count)"
+          # 两个内置 MCP：Agent 以标准输入输出启动 `pontex-one.exe --pontex-mcp`（或 `--pontex-api-mcp`），GUI 程序也要能收发。不联网、不需要 Key。
+          foreach ($mcp in @(@('media', '--pontex-mcp'), @('api', '--pontex-api-mcp'))) {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo $exe, $mcp[1]
+            $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true
+            $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+            $bridge = [System.Diagnostics.Process]::Start($psi)
+            $bridge.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}')
+            $bridge.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+            $bridge.StandardInput.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/list"}')
+            $bridge.StandardInput.Close()
+            $answer = $bridge.StandardOutput.ReadToEnd(); $null = $bridge.WaitForExit(20000)
+            $answer | Out-File -Encoding utf8 "out\mcp-$($mcp[0]).jsonl"
+            $tools = ($answer -split "`n" | Where-Object { $_ -match '"id":2' } | ConvertFrom-Json).result.tools.name
+            Say "$($mcp[0]) mcp tools: $(@($tools).Count)"
+          }
           Say "run key: $((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).'PonteX One')"
           Say '--- data dir'; Say ((Get-ChildItem "$HOME\.pontex-one" -ErrorAction SilentlyContinue).Name -join ', ')
           Say '--- log'; Say (Get-Content "$HOME\.pontex-one\logs\pontex-one.log" -ErrorAction SilentlyContinue | Out-String)
@@ -106,7 +108,7 @@ jobs:
           r=$(tr -d '\r' < out/report.txt)
           ok() { grep -Eq "$1" <<< "$r" || { echo "✗ 没有满足：$1"; exit 1; }; }
           ok '^install exit 0$'; ok '^alive: True'; ok '^instances: 1$'; ok '^uninstall exit 0  left: False$'
-          ok '^media mcp tools: 7$'
+          ok '^media mcp tools: 7$'; ok '^api mcp tools: 4$'
           echo "SMOKE OK" >> out/report.txt
       - uses: actions/upload-artifact@v4
         if: always()
@@ -148,10 +150,13 @@ jobs:
           open "/Applications/PonteX One.app"; sleep 25
           say "alive: $(pgrep -x pontex-one | wc -l)"; ps -axo rss,etime,comm | grep pontex-one | grep -v grep | tee -a $log
           screencapture -x out/window.png || say "no screenshot"
-          # 媒体 MCP：Agent 以标准输入输出启动 `<One> --pontex-mcp`。不联网、不需要 Key。
-          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-            | "/Applications/PonteX One.app/Contents/MacOS/pontex-one" --pontex-mcp > out/mcp.jsonl 2>&1
-          say "media mcp tools: $(python3 -c 'import json; print(next(len(m["result"]["tools"]) for m in map(json.loads, open("out/mcp.jsonl")) if m.get("id") == 2))' 2>&1)"
+          # 两个内置 MCP：Agent 以标准输入输出启动 `<One> --pontex-mcp`（或 `--pontex-api-mcp`）。不联网、不需要 Key。
+          for mcp in media:--pontex-mcp api:--pontex-api-mcp; do
+            answer="out/mcp-${mcp%%:*}.jsonl"
+            printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+              | "/Applications/PonteX One.app/Contents/MacOS/pontex-one" "${mcp#*:}" > "$answer" 2>&1
+            say "${mcp%%:*} mcp tools: $(python3 -c 'import json, sys; print(next(len(m["result"]["tools"]) for m in map(json.loads, open(sys.argv[1])) if m.get("id") == 2))' "$answer" 2>&1)"
+          done
           say "--- launch agent"; cat "$HOME/Library/LaunchAgents/PonteX One.plist" 2>&1 | tee -a $log; echo >> $log
           say "--- data dir"; ls -la ~/.pontex-one | tee -a $log
           say "--- log"; cat ~/.pontex-one/logs/pontex-one.log 2>&1 | tee -a $log
@@ -165,7 +170,7 @@ jobs:
           r=$(cat out/report.txt)
           ok() { grep -Eq "$1" <<< "$r" || { echo "✗ 没有满足：$1"; exit 1; }; }
           ok '^codesign ok$'; ok '^alive: *[1-9]'; ok '^instances: *1$'; ok '^started by launchd: *[1-9]'
-          ok '^media mcp tools: *7$'
+          ok '^media mcp tools: *7$'; ok '^api mcp tools: *4$'
           test -s out/dmg-window.png || { echo "✗ 没有 DMG 窗口截图"; exit 1; }
           echo "SMOKE OK" >> out/report.txt
       - uses: actions/upload-artifact@v4

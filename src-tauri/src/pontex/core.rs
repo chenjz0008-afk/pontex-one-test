@@ -201,6 +201,16 @@ impl Core {
         self.edit(|store| change(&mut store.media))
     }
 
+    pub fn api_state(&self) -> super::store::ApiState {
+        self.locked().api.clone()
+    }
+
+    pub fn edit_api<T>(&self, change: impl FnOnce(&mut super::store::ApiState) -> T) -> Result<T, String> {
+        let mut out = None;
+        self.edit(|store| out = Some(change(&mut store.api)))?;
+        out.ok_or_else(|| "STATE".into())
+    }
+
     pub fn codex_zh_state(&self) -> super::store::CodexZhState {
         self.locked().codex_zh.clone()
     }
@@ -1033,17 +1043,12 @@ impl Core {
         // 一个个还原到最后一个，和全部断开是一回事。
         let last = !AgentId::ALL.into_iter().any(|id| self.engine.row_exists(id, PROVIDER_ID));
         if last && outcomes.iter().all(|o| o.error.is_none()) {
-            // 没有 Key 就生成不了：媒体 MCP 从所有 Agent 里撤掉，重新连接时再按新装的一样配上。
-            if let Err(error) = self.engine.mcp_delete(super::media::MCP_ID) {
-                log::warn!("[PONTEX] 撤掉媒体 MCP 失败: {error}");
-            }
+            super::media::setup::withdraw(self);
             let _ = self.edit(|store| {
                 store.key_hint = None;
                 store.connected_at = None;
                 store.models.clear();
                 store.gemini = None;
-                store.media.enabled_once.clear();
-                store.media.auto.clear();
             });
             forget_backups();
         }

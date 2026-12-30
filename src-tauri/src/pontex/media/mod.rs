@@ -10,12 +10,12 @@
 //! 连着 Key 就在：装好的 Agent 自动配上，后装的检测到也配上；用户在「AI 工具箱」里关掉哪个就不再替他打开。
 
 pub mod bridge;
-mod gateway;
-mod handlers;
+pub(super) mod gateway;
+pub(super) mod handlers;
 mod jobs;
 pub(super) mod policy;
 pub mod remote;
-mod server;
+pub(super) mod server;
 pub(super) mod setup;
 mod tools;
 
@@ -28,6 +28,11 @@ use super::autostart;
 use super::core::Core;
 
 pub use setup::MCP_ID;
+
+#[cfg(test)]
+pub fn tools_list() -> serde_json::Value {
+    tools::list()
+}
 
 /// 工具契约的版本：加了工具升次版本号，改了工具名或参数含义升主版本号。技能附带的 pontex.py 按它判断 One 够不够新。
 /// 1.2.0 下线了没在真实网关上验证过的配音、音乐、转写（只剩图片和视频）：留下的工具名和参数都没变，所以不升主版本号，老脚本出图、出视频照常。
@@ -65,6 +70,12 @@ pub struct Media {
     looked_up: std::sync::Mutex<std::collections::HashSet<String>>,
     /// 后台配置（中台 R1）：推荐、默认参数、能力开关。
     remote: remote::Remote,
+    /// 「AI API 接入」的本机通道这次打开以来转发了什么（只在内存里）。
+    pub(super) traffic: super::api::channel::Traffic,
+    /// 「上线用的 Key」：Agent 等着用户填好。
+    pub(super) desk: super::api::live::Desk,
+    /// 打开 One 窗口请用户填上线用的 Key：由 `app` 接上。
+    pub(super) ask: std::sync::OnceLock<Box<dyn Fn(String) + Send + Sync>>,
 }
 
 /// 从网关学到的时长用多久（7 天）：型号放开了更多时长，最多一周就跟上。
@@ -94,7 +105,18 @@ impl Media {
         if state.port != Some(port) {
             let _ = core.edit_media(|m| m.port = Some(port));
         }
-        let media = Arc::new(Self { core, jobs: jobs::Jobs::load(), endpoint: Endpoint { port, token }, looked_up: Default::default(), remote: Default::default() });
+        // 端口换了（被别的程序占了）：接入过的项目里写的本机地址跟着改。每次都核对，上次没改成的这次补上。
+        super::api::registry::follow_port(&core, port);
+        let media = Arc::new(Self {
+            core,
+            jobs: jobs::Jobs::load(),
+            endpoint: Endpoint { port, token },
+            looked_up: Default::default(),
+            remote: Default::default(),
+            traffic: Default::default(),
+            desk: Default::default(),
+            ask: Default::default(),
+        });
         jobs::resume(&media);
         tauri::async_runtime::spawn(server::serve(media.clone(), listener));
         tauri::async_runtime::spawn(keep_config_fresh(media.clone()));
@@ -130,13 +152,21 @@ impl Media {
         Some(Abilities { key: hint, can: handlers::abilities(&list) })
     }
 
-    fn gateway(&self) -> Result<gateway::Gateway, String> {
+    pub(super) fn core(&self) -> &Arc<Core> {
+        &self.core
+    }
+
+    pub(super) fn port(&self) -> u16 {
+        self.endpoint.port
+    }
+
+    pub(super) fn gateway(&self) -> Result<gateway::Gateway, String> {
         let key = self.core.stored_key().ok_or(gateway::NOT_CONNECTED)?;
         gateway::Gateway::new(key)
     }
 
     /// 现在用的模型配置：后台给的（`/v1/one/config`，按这把 Key），没有、或连不上时用随包的。
-    fn policy(&self) -> policy::Config {
+    pub(super) fn policy(&self) -> policy::Config {
         self.remote.policy(self.fingerprint().as_deref())
     }
 
@@ -206,6 +236,12 @@ impl Media {
         policy::defaults_of(&self.policy().of(policy::Type::Video).defaults, model).and_then(|d| d.duration).unwrap_or(5.0)
     }
 
+    /// 接进用户程序时视频样例写几秒：默认时长，按这个型号能做的调整好。
+    pub(super) fn seconds_for(&self, model: &str) -> u32 {
+        let want = self.default_seconds(model);
+        self.configured_seconds(model).map_or(want.ceil() as u32, |s| s.fit(want))
+    }
+
     /// 没给画质时这个出图型号用的档位（配置里写的）。
     fn default_quality(&self, model: &str) -> Option<String> {
         policy::defaults_of(&self.policy().of(policy::Type::Image).defaults, model).and_then(|d| d.quality.clone())
@@ -217,6 +253,11 @@ impl Media {
         let (_, data) = handlers::models(self).await?;
         let pinned = self.core.media_state().pinned;
         Ok(serde_json::json!({ "types": data["types"], "abilities": data["abilities"], "pinned": pinned }))
+    }
+
+    /// Agent 请用户确认时怎么叫出窗口。只接一次。
+    pub fn on_ask(&self, ask: impl Fn(String) + Send + Sync + 'static) {
+        let _ = self.ask.set(Box::new(ask));
     }
 
     /// 用户在下拉框里固定型号（`None` = 跟随推荐）。只认这几类；型号能不能用在生成时按这把 Key 再判断。

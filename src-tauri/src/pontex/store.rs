@@ -33,6 +33,7 @@ pub struct Store {
     /// 已经在后台安静地装过哪个版本（见 `update::can_install_quietly`）。没装上的同一个版本不再安静地试，改成弹窗问。
     pub quiet_update: Option<String>,
     pub media: MediaState,
+    pub api: ApiState,
     pub codex_zh: CodexZhState,
     /// 每个 Agent 最近几次从 One 打开的时间（Unix 秒，新的在后）。Agent 页按常用程度排序用，只存在这台电脑上。
     pub opens: BTreeMap<AgentId, Vec<i64>>,
@@ -69,6 +70,17 @@ pub struct MediaState {
     pub pinned: BTreeMap<String, String>,
     /// 网关拒绝时告诉过的视频型号能做的时长（「Key 指纹|型号」→ 时长和记下的时间）：下次第一次就交对。
     pub seconds: BTreeMap<String, LearnedSeconds>,
+}
+
+/// 「AI API 接入」（`api` 模块）的本机状态。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApiState {
+    /// 同 [`MediaState::enabled_once`]、[`MediaState::auto`]，记的是「AI API 接入」这一条。
+    pub enabled_once: BTreeSet<AgentId>,
+    pub auto: BTreeSet<AgentId>,
+    /// 接入过 PonteX 的项目，先接入的在前。
+    pub projects: Vec<super::api::Project>,
 }
 
 /// 从网关学到的一个型号能做的时长。过一阵（见 `media`）就不再用，免得型号放开了时长还按老的改。

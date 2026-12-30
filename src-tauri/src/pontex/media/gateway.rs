@@ -142,13 +142,8 @@ impl Gateway {
     }
 
     pub async fn get(&self, path: &str, timeout: u64) -> Result<Response, String> {
-        self.client
-            .get(format!("{}{path}", self.origin))
-            .bearer_auth(self.key.expose())
-            .timeout(Duration::from_secs(timeout))
-            .send()
-            .await
-            .map_err(|_| NETWORK.to_string())
+        let request = self.client.get(format!("{}{path}", self.origin)).bearer_auth(self.key.expose()).timeout(Duration::from_secs(timeout));
+        super::super::key::send(request).await.map_err(|_| NETWORK.to_string())
     }
 
     pub async fn post(&self, path: &str, body: &Value, request_id: &str, timeout: u64) -> Sent {
@@ -166,7 +161,7 @@ impl Gateway {
             Body::Json(value) => request.json(value),
             Body::Form { bytes, content_type } => request.header("content-type", content_type).body(bytes.clone()),
         };
-        let sent = request.send().await;
+        let sent = super::super::key::send(request).await;
         match sent {
             Ok(response) => Sent::Reply(response),
             Err(error) if error.is_connect() => Sent::Unreached,
@@ -174,14 +169,31 @@ impl Gateway {
         }
     }
 
-    /// 这把 Key 能用的模型（目录原样的顺序）。
+    /// 这把 Key 能用的模型（目录原样的顺序）。不带价格和标签，生成时用（小、快）。
     pub async fn models(&self) -> Result<Vec<Model>, String> {
         let response = self.get("/v1/models", 20).await?;
         if !response.status().is_success() {
             return Err(explain(response).await);
         }
         let body: Value = response.json().await.map_err(|_| NETWORK.to_string())?;
-        Ok(body["data"].as_array().into_iter().flatten().filter_map(Model::from_json).collect())
+        Ok(Self::parse(&body))
+    }
+
+    /// 带价格和能力标签的目录，原样（`include=pricing,tags`，不花钱）。给人和 Agent 挑型号时用。
+    /// 网关不认 `include` 时（老环境）退回不带的那份：照样能列，只是没有价格。
+    pub async fn catalog(&self) -> Result<Value, String> {
+        let mut response = self.get("/v1/models?include=pricing,tags", 30).await?;
+        if response.status() == StatusCode::BAD_REQUEST {
+            response = self.get("/v1/models", 20).await?;
+        }
+        if !response.status().is_success() {
+            return Err(explain(response).await);
+        }
+        response.json().await.map_err(|_| NETWORK.to_string())
+    }
+
+    pub fn parse(catalog: &Value) -> Vec<Model> {
+        catalog["data"].as_array().into_iter().flatten().filter_map(Model::from_json).collect()
     }
 
     /// 目录里这个型号的详情（`/v1/models/{id}`）：查不到时 `None`。
@@ -286,18 +298,25 @@ pub struct Model {
     /// 给人看的名字（目录的 `display_name`），没有时用 id。
     pub name: String,
     pub aliases: Vec<String>,
-    /// 中台 R8 上线后目录给的单价，原样显示（单位和口径由中台定，比如「◆0.005/张」）。现在没有。
+    /// 这把 Key 现在付的单价，一句话（「◆0.08/张」）。目录带了 `pricing` 才有（见 [`Gateway::catalog`]）。
     pub price: Option<String>,
+    /// 能力标签（`tools`、`image`、`structured_output`……）。目录带了 `tags` 才有。
+    pub tags: Vec<String>,
 }
 
 impl Model {
-    fn from_json(m: &Value) -> Option<Self> {
+    pub fn from_json(m: &Value) -> Option<Self> {
         let id = m["id"].as_str()?.to_string();
         let modality = m["modality"].as_str()?.to_string();
         let name = m["display_name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or(&id).to_string();
         let aliases = m["aliases"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
-        let price = m["pricing"]["label"].as_str().map(str::trim).filter(|p| !p.is_empty()).map(str::to_string);
-        Some(Self { id, modality, name, aliases, price })
+        let price = super::super::api::price::Offer::first(&m["pricing"]).and_then(|offer| offer.short(&modality));
+        let tags = m["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect();
+        Some(Self { id, modality, name, aliases, price, tags })
+    }
+
+    pub fn has(&self, tag: &str) -> bool {
+        self.tags.iter().any(|t| t == tag)
     }
 
     /// 写的是它的 id 或别名（不分大小写）。
@@ -613,8 +632,9 @@ mod tests {
         let bare = Model::from_json(&json!({ "id": "a/b", "modality": "image" })).unwrap();
         assert_eq!(bare.name, "a/b");
         assert_eq!(bare.price, None);
-        let priced = Model::from_json(&json!({ "id": "a/c", "modality": "image", "pricing": { "label": "◆0.005/张", "per_image": "0.005" } })).unwrap();
+        let priced = Model::from_json(&json!({ "id": "a/c", "modality": "image", "tags": ["image"], "pricing": [{ "metering": "image", "multiplier": "1.000000", "price": { "unit": "0.005" } }] })).unwrap();
         assert_eq!(priced.price.as_deref(), Some("◆0.005/张"));
+        assert!(priced.has("image") && !priced.has("file"));
         assert!(Model::from_json(&json!({ "id": "a/b" })).is_none());
     }
 }

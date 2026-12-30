@@ -21,6 +21,9 @@ const settled = (all: Record<string, Health>) =>
 
 /** One 内置的媒体 MCP（后端 `media::MCP_ID`）：地址和凭据由 One 维护，只能按 Agent 开关。 */
 const BUILTIN_MCP = "pontex";
+/** One 内置的「AI API 接入」：让用户做的程序运行时能调模型。同样只能按 Agent 开关。 */
+const API_MCP = "pontex-api";
+const BUILTINS = [BUILTIN_MCP, API_MCP];
 /** 媒体 MCP 的几类能力，按这个顺序显示。 */
 const ABILITIES = ["image", "video", "transcription", "speech", "music"];
 /** 上次看到的已开通的能力：再看到新开通的，提示一次。 */
@@ -471,6 +474,8 @@ export function Toolbox({
     const h = health[mcp.id] ?? { state: "checking" };
     const tone = (h.state === "ok" ? "ok" : h.state === "login" ? "warn" : h.state === "failed" ? "bad" : "pulse") + (h.again ? " again" : "");
     const builtin = mcp.id === BUILTIN_MCP;
+    const apiRow = mcp.id === API_MCP;
+    const ours = builtin || apiRow;
     // 第二行：能用时是它在做什么 / 连到哪；不能用时直接说怎么了。
     const sub =
       h.state === "login"
@@ -479,16 +484,16 @@ export function Toolbox({
           ? { cls: "bad", text: t.mcpWhy[h.why ?? "command"] }
           : builtin && missing.length
             ? { cls: "", text: t.mediaMissingShort(allMissing ? null : missingNames), how: open !== mcp.id ? t.howToEnable : undefined }
-            : { cls: builtin ? "" : "path", text: builtin ? t.mediaMcpShort : target(mcp.server) };
+            : { cls: ours ? "" : "path", text: apiRow ? t.apiMcpShort : builtin ? t.mediaMcpShort : target(mcp.server) };
     return (
       <li key={mcp.id} className={fresh.includes(mcp.id) ? "fresh" : undefined}>
         <div className="agent-row">
           <button type="button" className="agent-main" aria-expanded={open === mcp.id} onClick={() => setOpen(open === mcp.id ? null : mcp.id)}>
-            <McpIcon builtin={builtin} name={mcp.name} server={mcp.server} />
+            <McpIcon builtin={ours} name={mcp.name} server={mcp.server} />
             <span className="agent-text">
               <strong>
                 <span className={`dot ${tone}`} title={h.again ? `${t.health[h.state]} · ${t.rechecking}` : t.health[h.state]} aria-hidden />
-                {builtin ? t.mediaMcp : mcp.name}
+                {apiRow ? t.apiMcp : builtin ? t.mediaMcp : mcp.name}
               </strong>
               <small className={sub.cls || undefined}>
                 {sub.text}
@@ -518,13 +523,13 @@ export function Toolbox({
             {h.state === "failed" && (
               <div className="row" style={{ marginTop: 0, marginBottom: 12 }}>
                 {(h.why === "node" || h.why === "uv") && <Button kind="plain" onClick={() => void api.open(`runtime-${h.why}`)}>{t.mcpHowInstall(h.why === "node" ? "Node.js" : "uv")} ↗</Button>}
-                {h.why === "auth" && !builtin && <Button kind="plain" onClick={() => setEditing(mcp)}>{t.mcpChangeKey}</Button>}
+                {h.why === "auth" && !ours && <Button kind="plain" onClick={() => setEditing(mcp)}>{t.mcpChangeKey}</Button>}
                 <Button kind="quiet" onClick={() => check([mcp.id], true)}>{t.mcpRecheck}</Button>
               </div>
             )}
             <dl>
               {/* 内置的不写在哪运行：上面分组已经写了「PonteX 内置」，程序路径对用户也没有意义。用户自己加的照旧显示，方便核对跑的是什么 */}
-              {!builtin && (
+              {!ours && (
                 <>
                   <dt>{isLocal(mcp.server) ? t.mcpRunsLocal : t.mcpConnects}</dt>
                   <dd className="path">{target(mcp.server)}</dd>
@@ -534,7 +539,15 @@ export function Toolbox({
               <dd>{list(t, mcp.on.map(label)) || "—"}</dd>
               {builtin && <MediaDefaults t={t} choices={choices} onPin={pinModel} />}
             </dl>
-            {builtin ? (
+            {/* 只说怎么用，不列项目：接入、上线、换 Key、移除都跟 Agent 说一声。 */}
+            {apiRow && (
+              <div className="api-empty">
+                <p>{t.apiEmpty}</p>
+                <Copyable text={t.apiExample} t={t} />
+                <p>{t.apiMore}</p>
+              </div>
+            )}
+            {ours ? (
               <p className="note">{t.mediaMcpNote}</p>
             ) : (
               <div className="row">
@@ -989,8 +1002,8 @@ export function Toolbox({
   );
   // 先显示的上次那份没带 MCP：MCP 页等真的列表到了再显示（短短一下，显示占位行）。
   const mcpData = data && !data.partial ? data : null;
-  const builtins = data?.mcps.filter((m) => m.id === BUILTIN_MCP) ?? [];
-  const mine = data?.mcps.filter((m) => m.id !== BUILTIN_MCP) ?? [];
+  const builtins = BUILTINS.flatMap((id) => data?.mcps.filter((m) => m.id === id) ?? []);
+  const mine = data?.mcps.filter((m) => !BUILTINS.includes(m.id)) ?? [];
   return (
     <section>
       <h1 className="sr-only">{t.tabToolbox}</h1>

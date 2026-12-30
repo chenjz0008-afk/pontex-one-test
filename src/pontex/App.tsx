@@ -10,6 +10,7 @@ import { Toolbox, type Reveal } from "./Toolbox";
 import { UpdateDialog } from "./Update";
 import { SkillDialog } from "./Skill";
 import { CollectionDialog } from "./Collection";
+import { ApiKeyDialog } from "./ApiKey";
 import { KeyHero } from "./Mark";
 import { Fatal } from "./Fatal";
 import { Brand, Button, ToastProvider, useToast } from "./ui";
@@ -190,6 +191,9 @@ export function App() {
           onCollection={(slug) => setRequest({ kind: "collection", slug })}
         />
       )}
+      {request?.kind === "api-key" && snapshot && (
+        <ApiKeyRequest key={`api-key:${request.project}`} id={request.project} t={t} onClose={close} />
+      )}
       {request?.kind === "collection" && snapshot && (
         <CollectionDialog
           key={`collection:${request.slug}:${request.focus?.join() ?? ""}`}
@@ -209,6 +213,12 @@ export function App() {
     </div>
     </ToastProvider>
   );
+}
+
+/** 「上线还差一把 Key」窗口。没填就关掉时说一声怎么接着来。 */
+function ApiKeyRequest({ t, ...rest }: { t: T; id: string; onClose: () => void }) {
+  const toast = useToast();
+  return <ApiKeyDialog t={t} {...rest} onLater={({ name, replacing }) => toast({ info: true, text: t.apiLaterToast(name, replacing), sub: t.apiLaterSub(replacing) })} />;
 }
 
 /** 更新后第一次打开：提示一句「已更新到 …」。 */
