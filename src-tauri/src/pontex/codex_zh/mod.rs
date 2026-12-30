@@ -69,6 +69,11 @@ fn wanted(app: &AppHandle, core: &Core) -> bool {
     !chose_other_language()
 }
 
+/// Codex 桌面版开着没有。
+pub async fn is_open() -> bool {
+    matches!(blocking(platform::running).await, Ok(Some(_)))
+}
+
 /// 从 One 打开 Codex 桌面版（「打开 Codex」和 Agent 那一行的「打开」都走这里）。
 pub async fn open(app: &AppHandle) -> Result<Opened, String> {
     let _one = OPENING.lock().await;

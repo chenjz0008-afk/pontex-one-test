@@ -187,6 +187,9 @@ pub struct Engine {
     state: AppState,
 }
 
+/// 上游记「哪些对话原来是官方的」的备份文件夹。
+pub const CODEX_HISTORY_BACKUP: &str = crate::codex_history_migration::OFFICIAL_UNIFY_MIGRATION_NAME;
+
 /// 上游的「统一 Codex 会话历史」：官方和 PonteX 用同一个供应商标识，切换后新旧会话都跟着走。
 fn unify_codex_history(on: bool) -> Result<(), String> {
     let mut settings = crate::settings::get_settings();
@@ -235,15 +238,42 @@ impl Engine {
     /// 把留在官方那组的 Codex 会话迁进共用的一组（上游的「统一 Codex 会话历史」）：Codex 只让续聊和当前
     /// 供应商同一组的会话，不迁的话切换后旧会话还是原来的账号。迁移前上游会备份；没有要迁的直接跳过。
     pub fn codex_history_align(&self) -> Result<usize, String> {
+        if crate::codex_history_migration::codex_live_history_bucket().as_deref() != Some("custom") {
+            return Ok(0);
+        }
+        let config = crate::codex_config::read_codex_config_text().unwrap_or_default();
+        let dir = crate::codex_config::get_codex_config_dir();
+        if crate::codex_state_db::count_threads_with_model_provider(&dir, &config, "openai") != Some(0) {
+            super::codex_history::share(&dir)?;
+        }
         crate::codex_history_migration::maybe_migrate_codex_official_history_to_unified_bucket()
             .map(|done| done.migrated_state_rows)
             .map_err(err)
+    }
+
+    /// 切回官方：走 PonteX 时建的对话记着 `openai/…`，官方只认不带前缀的名字，不改的话要用户重新选模型。
+    /// PonteX 两种都认，以后切回来不用改回去。
+    pub fn codex_official_models(&self) -> Result<usize, String> {
+        let config = crate::codex_config::read_codex_config_text().unwrap_or_default();
+        let mut changed = 0;
+        for path in crate::codex_state_db::codex_state_db_paths(&crate::codex_config::get_codex_config_dir(), &config) {
+            if !path.exists() || !crate::codex_state_db::codex_state_db_is_lockable(&path) {
+                continue;
+            }
+            let db = rusqlite::Connection::open(&path).map_err(err)?;
+            db.busy_timeout(std::time::Duration::from_secs(5)).map_err(err)?;
+            changed += db
+                .execute("UPDATE threads SET model = substr(model, 8) WHERE model_provider = 'custom' AND model LIKE 'openai/%'", [])
+                .map_err(err)?;
+        }
+        Ok(changed)
     }
 
     /// 还原到接入前：按上游的备份把迁过的会话还回官方那组，再打开开关，下次接入照常统一。
     pub fn codex_history_restore(&self) -> Result<(), String> {
         unify_codex_history(false)?;
         crate::settings::clear_codex_official_history_unify_migration().map_err(err)?;
+        super::codex_history::unshare(&crate::codex_config::get_codex_config_dir());
         let restored = crate::codex_history_migration::restore_codex_official_history_from_backups().map_err(err);
         unify_codex_history(true)?;
         restored.map(|_| ())

@@ -8,6 +8,7 @@ mod api;
 mod autostart;
 mod baseline;
 mod catalog;
+mod codex_history;
 mod codex_zh;
 mod collections;
 mod diagnose;

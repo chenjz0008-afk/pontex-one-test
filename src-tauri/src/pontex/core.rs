@@ -1066,6 +1066,11 @@ impl Core {
             Ok(moved) => log::info!("[PONTEX] Codex 旧会话已跟着切换：{moved} 个"),
             Err(error) => log::warn!("[PONTEX] Codex 旧会话这次没迁完，下次接着迁: {error}"),
         }
+        if live::codex_is_unified() {
+            if let Err(error) = self.engine.codex_official_models() {
+                log::warn!("[PONTEX] Codex 会话的模型名没改成官方的: {error}");
+            }
+        }
     }
 
     /// 还原 Codex：官方线路去掉「共用一组」的写法，迁过的会话按备份还回去。

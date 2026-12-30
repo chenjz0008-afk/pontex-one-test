@@ -271,8 +271,21 @@ async fn verify_one(app: &AppHandle, core: &Arc<Core>, id: AgentId) -> Option<Ve
 /// 主窗口和托盘共用的切换。
 /// Codex 的旧会话跟着现在的线路走（见 `Core::align_codex_history`）。
 async fn align_codex(core: &Arc<Core>) {
+    static WAITING: AtomicBool = AtomicBool::new(false);
     let worker = core.clone();
     let _ = blocking(move || worker.align_codex_history()).await;
+    // Codex 还开着：它用的还是切换前的线路，这期间新建的对话等它退出后再对一遍。
+    if !codex_zh::is_open().await || WAITING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let core = core.clone();
+    tauri::async_runtime::spawn(async move {
+        while codex_zh::is_open().await {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        WAITING.store(false, Ordering::SeqCst);
+        let _ = blocking(move || core.align_codex_history()).await;
+    });
 }
 
 pub async fn switch(

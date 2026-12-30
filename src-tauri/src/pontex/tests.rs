@@ -414,7 +414,7 @@ fn codex_conversations_follow_every_switch() {
     let line = "{\"timestamp\":\"t\",\"type\":\"session_meta\",\"payload\":{\"id\":\"old\",\"model_provider\":\"openai\"}}\n";
     b.put(rollout, line);
     let db = || rusqlite::Connection::open(b.path(".codex/state_5.sqlite")).unwrap();
-    db().execute_batch("CREATE TABLE threads (id TEXT, model_provider TEXT); INSERT INTO threads VALUES ('old', 'openai');").unwrap();
+    db().execute_batch("CREATE TABLE threads (id TEXT, model_provider TEXT, model TEXT); INSERT INTO threads VALUES ('old', 'openai', 'gpt-5.5');").unwrap();
     let group = |id: &str| -> String {
         db().query_row("SELECT model_provider FROM threads WHERE id = ?1", [id], |r| r.get(0)).unwrap()
     };
@@ -422,13 +422,24 @@ fn codex_conversations_follow_every_switch() {
     core.align_codex_history();
     assert_eq!(group("old"), "openai", "没接入过：不碰用户的会话");
     connect(&core, K1);
+    // Codex 开着：手里还拿着这个文件，切换后接着往里写的话不能丢。
+    let mut open = fs::OpenOptions::new().append(true).open(b.path(rollout)).unwrap();
     core.align_codex_history();
+    let said = "{\"type\":\"event_msg\",\"payload\":{\"message\":\"切换后又说了一句\"}}\n";
+    std::io::Write::write_all(&mut open, said.as_bytes()).unwrap();
+    drop(open);
+    assert!(b.read(rollout).ends_with(said), "{}", b.read(rollout));
     let selected = || b.read(CODEX).parse::<toml_edit::DocumentMut>().unwrap()["model_provider"].as_str().unwrap().to_string();
     assert_eq!(group("old"), selected(), "切到 PonteX：旧会话跟过来");
     assert!(b.read(rollout).contains("\"model_provider\":\"custom\""));
+    db().execute("INSERT INTO threads VALUES ('new', 'custom', 'openai/gpt-6.3-astra'), ('grok', 'custom', 'x-ai/grok-4.7')", []).unwrap();
+    let model = |id: &str| -> String { db().query_row("SELECT model FROM threads WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
+    core.align_codex_history();
+    assert_eq!(model("new"), "openai/gpt-6.3-astra", "走 PonteX 时不用动");
     for _ in 0..2 {
         ok(core.switch(AgentId::Codex, Target::Native));
         core.align_codex_history();
+        assert_eq!((model("new"), model("grok"), model("old")), ("gpt-6.3-astra".into(), "x-ai/grok-4.7".into(), "gpt-5.5".into()));
         assert_eq!(live::read(AgentId::Codex), Route::Official);
         assert_eq!(code(&core, AgentId::Codex), Code::Native);
         assert_eq!(group("old"), selected(), "切回官方：同一组，照样能接着聊");
@@ -455,7 +466,7 @@ fn codex_conversations_follow_every_switch() {
         assert!(left.get("model_provider").is_none() && left.get("model_providers").is_none(), "{left}");
         assert_eq!(left["approval_policy"].as_str(), Some("on-request"));
         assert_eq!(group("old"), "openai", "还原：会话回到原来那组");
-        assert_eq!(b.read(rollout), line);
+        assert_eq!(b.read(rollout), format!("{line}{said}"));
         assert_eq!(b.read(AUTH), CODEX_LOGIN);
     }
 }
