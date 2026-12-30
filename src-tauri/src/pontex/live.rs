@@ -147,11 +147,27 @@ fn read_claude() -> Result<Route, PathBuf> {
     })
 }
 
+/// 官方线路的「共用一组」写法：名字是 `custom`，但没有地址、用官方登录，其实就是官方。
+pub fn codex_unified(doc: &toml_edit::DocumentMut) -> bool {
+    let table = doc.get("model_providers").and_then(|t| t.get("custom"));
+    let field = |name: &str| table.and_then(|t| t.get(name));
+    doc.get("model_provider").and_then(|v| v.as_str()) == Some("custom")
+        && field("name").and_then(|v| v.as_str()) == Some("OpenAI")
+        && field("requires_openai_auth").and_then(|v| v.as_bool()) == Some(true)
+        && field("base_url").is_none()
+        && field("experimental_bearer_token").is_none()
+}
+
+/// 现在的 Codex 配置是不是上面这种写法。
+pub fn codex_is_unified() -> bool {
+    toml(&upstream::codex_config()).is_ok_and(|doc| codex_unified(&doc))
+}
+
 fn read_codex() -> Result<Route, PathBuf> {
     let doc = toml(&upstream::codex_config())?;
     let top = |name: &str| filled(doc.get(name).and_then(|item| item.as_str()));
     let provider = top("model_provider").unwrap_or("openai");
-    if provider != "openai" {
+    if provider != "openai" && !codex_unified(&doc) {
         let table = doc.get("model_providers").and_then(|t| t.get(provider));
         let field = |name: &str| filled(table.and_then(|t| t.get(name)).and_then(|v| v.as_str()));
         return Ok(match field("base_url").and_then(host_of) {

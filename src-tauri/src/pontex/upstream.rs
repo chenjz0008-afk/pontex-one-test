@@ -187,6 +187,23 @@ pub struct Engine {
     state: AppState,
 }
 
+/// 上游的「统一 Codex 会话历史」：官方和 PonteX 用同一个供应商标识，切换后新旧会话都跟着走。
+fn unify_codex_history(on: bool) -> Result<(), String> {
+    let mut settings = crate::settings::get_settings();
+    let existing = on.then_some(true);
+    if settings.unify_codex_session_history == on && settings.unify_codex_migrate_existing == existing {
+        return Ok(());
+    }
+    settings.unify_codex_session_history = on;
+    settings.unify_codex_migrate_existing = existing;
+    crate::settings::update_settings(settings).map_err(err)
+}
+
+/// 去掉官方线路的「共用一组」写法，得到用户本来的 `config.toml`。
+pub fn without_unified_codex(text: &str) -> Result<String, String> {
+    crate::codex_config::strip_codex_unified_session_bucket(text).map_err(err)
+}
+
 /// 一行供应商里我们用得到的部分。
 pub struct Row {
     pub id: String,
@@ -205,6 +222,7 @@ impl Engine {
             settings.preserve_codex_official_auth_on_switch = true;
             crate::settings::update_settings(settings).map_err(err)?;
         }
+        unify_codex_history(true)?;
         let db = Arc::new(crate::database::Database::init().map_err(err)?);
         let state = AppState::new(db);
         // 上次写到一半的客户端文件先补完，再做别的。
@@ -212,6 +230,23 @@ impl Engine {
         crate::services::provider::claude_direct::resume_tombstone_sweep();
         state.db.init_default_official_providers().map_err(err)?;
         Ok(Self { state })
+    }
+
+    /// 把留在官方那组的 Codex 会话迁进共用的一组（上游的「统一 Codex 会话历史」）：Codex 只让续聊和当前
+    /// 供应商同一组的会话，不迁的话切换后旧会话还是原来的账号。迁移前上游会备份；没有要迁的直接跳过。
+    pub fn codex_history_align(&self) -> Result<usize, String> {
+        crate::codex_history_migration::maybe_migrate_codex_official_history_to_unified_bucket()
+            .map(|done| done.migrated_state_rows)
+            .map_err(err)
+    }
+
+    /// 还原到接入前：按上游的备份把迁过的会话还回官方那组，再打开开关，下次接入照常统一。
+    pub fn codex_history_restore(&self) -> Result<(), String> {
+        unify_codex_history(false)?;
+        crate::settings::clear_codex_official_history_unify_migration().map_err(err)?;
+        let restored = crate::codex_history_migration::restore_codex_official_history_from_backups().map_err(err);
+        unify_codex_history(true)?;
+        restored.map(|_| ())
     }
 
     /// 数据库是更新的版本写的：先于任何写操作检查，返回（库的版本，支持的版本）。

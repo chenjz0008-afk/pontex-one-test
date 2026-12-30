@@ -1055,9 +1055,36 @@ impl Core {
         outcomes
     }
 
+    /// Codex 的旧会话跟着切换走：官方和 PonteX 共用一组（做法照搬 CC Switch）。没接入过 Codex 的不动；
+    /// 没有要迁的只查一下数量。没迁成（比如 Codex 正在写）下次切换、打开、启动时接着迁。
+    pub fn align_codex_history(&self) {
+        if !self.engine.row_exists(AgentId::Codex, PROVIDER_ID) {
+            return;
+        }
+        match self.engine.codex_history_align() {
+            Ok(0) => {}
+            Ok(moved) => log::info!("[PONTEX] Codex 旧会话已跟着切换：{moved} 个"),
+            Err(error) => log::warn!("[PONTEX] Codex 旧会话这次没迁完，下次接着迁: {error}"),
+        }
+    }
+
+    /// 还原 Codex：官方线路去掉「共用一组」的写法，迁过的会话按备份还回去。
+    fn restore_codex_history(&self) -> Result<(), String> {
+        if live::codex_is_unified() {
+            self.engine.write(AgentId::Codex, &[baseline::plain_codex()])?;
+            self.record(AgentId::Codex, Some(Target::Native))?;
+        }
+        // 会话没还回去不挡断开：配置已经是用户自己的了。
+        if let Err(error) = self.engine.codex_history_restore() {
+            log::warn!("[PONTEX] Codex 会话没有还回原来那组: {error}");
+        }
+        Ok(())
+    }
+
     fn disconnect_one(&self, id: AgentId) -> Result<(), String> {
         let state = self.store().agent(id);
         let route = live::read(id);
+        let had_codex = id == AgentId::Codex && self.engine.row_exists(id, PROVIDER_ID);
         if id == AgentId::Workbuddy {
             self.engine.workbuddy_remove(PROVIDER_ID)?;
         } else if route.is_pontex() {
@@ -1077,6 +1104,9 @@ impl Core {
                 baseline::restore_bytes(&self.engine, id, kept, &untouched)?;
                 self.record(id, Some(origin))?;
             }
+        }
+        if had_codex {
+            self.restore_codex_history()?;
         }
         self.engine.delete_row(id, PROVIDER_ID)?;
         self.edit(|store| {

@@ -269,6 +269,12 @@ async fn verify_one(app: &AppHandle, core: &Arc<Core>, id: AgentId) -> Option<Ve
 }
 
 /// 主窗口和托盘共用的切换。
+/// Codex 的旧会话跟着现在的线路走（见 `Core::align_codex_history`）。
+async fn align_codex(core: &Arc<Core>) {
+    let worker = core.clone();
+    let _ = blocking(move || worker.align_codex_history()).await;
+}
+
 pub async fn switch(
     app: &AppHandle,
     runtime: &Runtime,
@@ -281,6 +287,10 @@ pub async fn switch(
         let worker = core.clone();
         blocking(move || worker.switch(id, target)).await?
     };
+    if outcome.error.is_none() && id == AgentId::Codex {
+        // 迁完再说「切好了」：用户这时重新打开 Codex，旧会话已经跟过来。
+        align_codex(&core).await;
+    }
     publish(app);
     if outcome.error.is_none() && target == Target::Pontex {
         let (app, core) = (app.clone(), core);
@@ -354,6 +364,7 @@ async fn px_connect(
         configure_media(&app).await;
         outcomes
     };
+    align_codex(&core).await;
     publish(&app);
     let applied: Vec<AgentId> = outcomes
         .iter()
@@ -467,6 +478,9 @@ fn px_autostart(enable: Option<bool>) -> Result<bool, String> {
 /// 打开 Codex 桌面版（勾了中文界面就带中文）。结果告诉界面要不要说点什么。
 #[tauri::command]
 async fn px_open_codex(app: AppHandle) -> Result<codex_zh::Opened, String> {
+    if let Ok(core) = app.state::<Runtime>().core() {
+        align_codex(&core).await;
+    }
     let opened = codex_zh::open(&app).await?;
     if let Ok(core) = app.state::<Runtime>().core() {
         core.note_open(AgentId::Codex);
@@ -1509,6 +1523,8 @@ fn run_core(app: &AppHandle, core: Arc<Core>) {
     media::remote::set_version(app.package_info().version.to_string());
     // 上次带中文打开的 Codex 还开着：重新连上，之后新开的窗口也是中文。
     codex_zh::resume(app);
+    let history = core.clone();
+    tauri::async_runtime::spawn(async move { align_codex(&history).await });
     tauri::async_runtime::spawn(async move {
         // 本机媒体 MCP 先起来，第一次检测就能把它配进 Agent。
         if let Some(media) = Media::start(core.clone()).await {

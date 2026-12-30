@@ -343,7 +343,8 @@ fn native_brings_back_the_users_own_key_every_time() {
         assert_eq!(claude["model"], "opus");
         let codex: toml_edit::DocumentMut = b.read(CODEX).parse().unwrap();
         assert_eq!(codex["model"].as_str(), Some("gpt-5.5"));
-        assert!(codex.get("model_provider").is_none());
+        // 官方和 PonteX 共用一组会话：名字是 custom，但没有地址，用的是用户自己的登录。
+        assert!(live::codex_unified(&codex), "{codex}");
         assert_eq!(b.read(AUTH), CODEX_LOGIN);
         assert!(b.read(GENV).contains("GEMINI_API_KEY=AIzaMine"));
         assert!(!b.read(GENV).contains("ponte-x"));
@@ -398,6 +399,64 @@ fn third_party_users_keep_their_gateway_as_a_third_choice() {
     }
     for id in AgentId::ALL.into_iter().filter(|id| id.switchable()) {
         assert_eq!(live::read(id), Route::Other { name: "relay.test".into() }, "{id:?}");
+    }
+}
+
+/// 切换了就是切换：Codex 的旧会话跟着走，还原后回到原样。
+#[test]
+#[serial_test::serial]
+fn codex_conversations_follow_every_switch() {
+    let b = Box_::new();
+    let original = "model = \"gpt-5.5\"\napproval_policy = \"never\"\n";
+    b.put(CODEX, original);
+    b.put(AUTH, CODEX_LOGIN);
+    let rollout = ".codex/sessions/2026/12/29/rollout-old.jsonl";
+    let line = "{\"timestamp\":\"t\",\"type\":\"session_meta\",\"payload\":{\"id\":\"old\",\"model_provider\":\"openai\"}}\n";
+    b.put(rollout, line);
+    let db = || rusqlite::Connection::open(b.path(".codex/state_5.sqlite")).unwrap();
+    db().execute_batch("CREATE TABLE threads (id TEXT, model_provider TEXT); INSERT INTO threads VALUES ('old', 'openai');").unwrap();
+    let group = |id: &str| -> String {
+        db().query_row("SELECT model_provider FROM threads WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+    };
+    let core = b.core(&[AgentId::Codex]);
+    core.align_codex_history();
+    assert_eq!(group("old"), "openai", "没接入过：不碰用户的会话");
+    connect(&core, K1);
+    core.align_codex_history();
+    let selected = || b.read(CODEX).parse::<toml_edit::DocumentMut>().unwrap()["model_provider"].as_str().unwrap().to_string();
+    assert_eq!(group("old"), selected(), "切到 PonteX：旧会话跟过来");
+    assert!(b.read(rollout).contains("\"model_provider\":\"custom\""));
+    for _ in 0..2 {
+        ok(core.switch(AgentId::Codex, Target::Native));
+        core.align_codex_history();
+        assert_eq!(live::read(AgentId::Codex), Route::Official);
+        assert_eq!(code(&core, AgentId::Codex), Code::Native);
+        assert_eq!(group("old"), selected(), "切回官方：同一组，照样能接着聊");
+        assert!(!b.read(CODEX).contains(K1) && !b.read(CODEX).contains("ponte-x"));
+        ok(core.switch(AgentId::Codex, Target::Pontex));
+        assert!(live::read(AgentId::Codex).is_pontex());
+        assert_eq!(group("old"), selected());
+    }
+    // 用户在官方期间改过配置，留底里也不能带上我们写的那几行。
+    ok(core.switch(AgentId::Codex, Target::Native));
+    let edited = b.read(CODEX).replace("never", "on-request");
+    b.put(CODEX, &edited);
+    ok(core.switch(AgentId::Codex, Target::Pontex));
+    for native_first in [false, true] {
+        if native_first {
+            connect(&core, K1);
+            core.align_codex_history();
+            ok(core.switch(AgentId::Codex, Target::Native));
+        }
+        for outcome in core.disconnect(None) {
+            ok(outcome);
+        }
+        let left: toml_edit::DocumentMut = b.read(CODEX).parse().unwrap();
+        assert!(left.get("model_provider").is_none() && left.get("model_providers").is_none(), "{left}");
+        assert_eq!(left["approval_policy"].as_str(), Some("on-request"));
+        assert_eq!(group("old"), "openai", "还原：会话回到原来那组");
+        assert_eq!(b.read(rollout), line);
+        assert_eq!(b.read(AUTH), CODEX_LOGIN);
     }
 }
 

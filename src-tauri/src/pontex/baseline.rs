@@ -62,12 +62,16 @@ fn without_dormant_table(id: AgentId, bytes: Vec<u8>) -> Vec<u8> {
     if id != AgentId::Codex {
         return bytes;
     }
+    // 官方线路的「共用一组」写法也是我们写的。
     let Some(mut doc) = std::str::from_utf8(&bytes)
         .ok()
-        .and_then(|text| text.parse::<DocumentMut>().ok())
+        .and_then(own_codex)
     else {
         return bytes;
     };
+    if live::codex_is_unified() {
+        return doc.to_string().into_bytes();
+    }
     let dormant = doc.get("model_provider").and_then(Item::as_str) != Some("custom")
         && doc
             .get("model_providers")
@@ -80,6 +84,15 @@ fn without_dormant_table(id: AgentId, bytes: Vec<u8>) -> Vec<u8> {
     }
     restore_table(&DocumentMut::new(), &mut doc, "model_providers", "custom");
     doc.to_string().into_bytes()
+}
+
+/// 用户本来的 Codex 配置：去掉 One 写的「共用一组」。
+fn own_codex(text: &str) -> Option<DocumentMut> {
+    let doc: DocumentMut = text.parse().ok()?;
+    if !live::codex_unified(&doc) {
+        return Some(doc);
+    }
+    upstream::without_unified_codex(text).ok()?.parse().ok()
 }
 
 pub fn capture(
@@ -178,7 +191,7 @@ fn claude_key_fields() -> Option<Value> {
 
 fn codex_key_fields(third_party: bool) -> Option<Value> {
     let text = std::fs::read_to_string(upstream::codex_config()).ok()?;
-    let doc: DocumentMut = text.parse().ok()?;
+    let doc = own_codex(&text)?;
     let mut out = DocumentMut::new();
     for key in key_fields::CODEX_TOP {
         if let Some(item) = doc.get(key).filter(|item| item.is_value()) {
@@ -280,6 +293,17 @@ pub fn restore_key_fields(
     }
 }
 
+/// 去掉官方线路的「共用一组」写法，别的不动。
+pub fn plain_codex() -> Edit {
+    let change = |doc: &mut DocumentMut| {
+        if live::codex_unified(doc) {
+            doc.remove("model_provider");
+            restore_table(&DocumentMut::new(), doc, "model_providers", "custom");
+        }
+    };
+    Edit::Toml(upstream::codex_config(), Box::new(change))
+}
+
 /// 按字节还原这些文件。调用方保证它们在我们写完之后没被改过。
 pub fn restore_bytes(
     engine: &Engine,
@@ -301,8 +325,15 @@ pub fn restore_bytes(
 }
 
 fn restore_codex(before: &DocumentMut, doc: &mut DocumentMut, purge: bool) {
+    // 平时切回官方：留着「共用一组」的写法，旧会话才能接着聊；断开时才去掉。
+    let unified = !purge && live::codex_unified(doc);
     for key in key_fields::CODEX_TOP {
-        copy_key(before, doc, key);
+        if !(unified && *key == "model_provider") {
+            copy_key(before, doc, key);
+        }
+    }
+    if unified {
+        return;
     }
     // 用户自己选的 provider：表要和 `model_provider` 一起回来，引擎只会写 `custom` 这个名字。
     let own = before.get("model_provider").and_then(Item::as_str);
