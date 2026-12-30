@@ -13,6 +13,8 @@
 //!   联网搜索固定指到最新的 Flash：`gemini-3-flash-preview` 带上 CLI 的长提示词会超时。
 //! - Gemini CLI 把 One 装的这份当成 npm 全局安装，默认自己跑 `npm install -g` 更新，结果是电脑
 //!   上多出一份、或者报英文的「更新失败」。One 装的才关掉它自己的更新（`general.*`），更新由 One 管。
+//! - 项目里有 `.env` 时，Gemini CLI 只读那一个，不再读 `~/.gemini/.env` 里的 PonteX Key，一打开就说没有
+//!   Key（AI API 接入正好会往项目里写 `.env`）：让它不读项目里的（`advanced.ignoreLocalEnv`）。
 //! - Grok 的联网搜索默认用 xAI 自家的模型，不走中台就没有这个工具：指到中台的模型
 //!   （`models.web_search`，模型表里另有 `supports_backend_search`）。
 //! - Grok 的模型列表里有它内置的 Grok 4.6 / 4.5，选了会直接连 xAI，没有 xAI 账号就一直转圈：
@@ -130,7 +132,13 @@ fn gemini_wanted(ctx: &Ctx<'_>) -> Tuned {
             wanted.keys.push((vec!["general".into(), key.into()], Value::Bool(false)));
         }
     }
+    wanted.keys.push((vec!["advanced".into(), "ignoreLocalEnv".into()], Value::Bool(true)));
     wanted
+}
+
+/// 已经写过「不读项目里的 .env」（0.16.0 起才写）。
+pub fn ignores_project_env(tuned: &Tuned) -> bool {
+    tuned.keys.iter().any(|(path, _)| path.last().is_some_and(|key| key == "ignoreLocalEnv"))
 }
 
 /// `gemini-<版本>{suffix}` 里版本最高的一个（只认版本号，不认 `-preview` 这类变体）。
@@ -401,13 +409,14 @@ mod tests {
         // 有的不改。
         assert_eq!(target(&t, "gemini-3-flash-preview"), None);
         assert_eq!(target(&t, "gemini-3.1-flash-lite"), None);
-        assert_eq!(t.keys.len(), 2);
+        assert_eq!(t.keys.len(), 3);
     }
 
     #[test]
     fn gemini_leaves_updates_alone_when_not_ours_and_models_when_unknown() {
         let t = gemini_wanted(&Ctx { main: "google/gemini-3.1-pro-preview", native: None, managed: false });
-        assert!(t.is_empty());
+        assert!(t.entries.is_empty());
+        assert!(ignores_project_env(&t) && t.keys.len() == 1, "项目里的 .env 不能把 PonteX 的 Key 挡掉");
     }
 
     #[test]

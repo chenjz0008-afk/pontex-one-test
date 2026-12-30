@@ -1537,7 +1537,14 @@ fn run_core(app: &AppHandle, core: Arc<Core>) {
     // 上次带中文打开的 Codex 还开着：重新连上，之后新开的窗口也是中文。
     codex_zh::resume(app);
     let history = core.clone();
-    tauri::async_runtime::spawn(async move { align_codex(&history).await });
+    tauri::async_runtime::spawn(async move {
+        {
+            let _op = history.op.lock().await;
+            let worker = history.clone();
+            let _ = blocking(move || worker.refresh_gemini()).await;
+        }
+        align_codex(&history).await
+    });
     tauri::async_runtime::spawn(async move {
         // 本机媒体 MCP 先起来，第一次检测就能把它配进 Agent。
         if let Some(media) = Media::start(core.clone()).await {

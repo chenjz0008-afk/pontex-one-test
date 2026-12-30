@@ -1055,6 +1055,24 @@ impl Core {
         outcomes
     }
 
+    /// 升级前就走着 PonteX 的 Gemini CLI：补上新版才写的那项，不用用户重新切一次。
+    pub fn refresh_gemini(&self) {
+        let id = AgentId::GeminiCli;
+        let state = self.store().agent(id);
+        let done = state.tuned.as_ref().is_some_and(tune::ignores_project_env);
+        if done || state.target != Some(Target::Pontex) || !live::read(id).is_pontex() {
+            return;
+        }
+        let untouched = self.unchanged_files(id, &state).len() == live::managed_files(id).len();
+        self.tune(id);
+        // 用户改过文件的不重新记：还要认得出是他改的。
+        if untouched {
+            if let Err(error) = self.record(id, Some(Target::Pontex)) {
+                log::warn!("[PONTEX] 记不下 Gemini CLI 的配置: {error}");
+            }
+        }
+    }
+
     /// Codex 的旧会话跟着切换走：官方和 PonteX 共用一组（做法照搬 CC Switch）。没接入过 Codex 的不动；
     /// 没有要迁的只查一下数量。没迁成（比如 Codex 正在写）下次切换、打开、启动时接着迁。
     pub fn align_codex_history(&self) {
