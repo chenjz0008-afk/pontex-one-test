@@ -413,8 +413,14 @@ fn codex_conversations_follow_every_switch() {
     let rollout = ".codex/sessions/2026/12/29/rollout-old.jsonl";
     let line = "{\"timestamp\":\"t\",\"type\":\"session_meta\",\"payload\":{\"id\":\"old\",\"model_provider\":\"openai\"}}\n";
     b.put(rollout, line);
+    let packed = b.path(".codex/sessions/2026/12/01/rollout-packed.jsonl.zst");
+    fs::create_dir_all(packed.parent().unwrap()).unwrap();
+    fs::write(&packed, zstd::encode_all(line.replace("\"old\"", "\"packed\"").as_bytes(), 3).unwrap()).unwrap();
+    // 坏掉的文件不能连累别的对话。
+    b.put(".codex/sessions/2026/12/01/rollout-broken.jsonl.zst", "not zstd");
+    let unpacked = || String::from_utf8(zstd::decode_all(fs::File::open(&packed).unwrap()).unwrap()).unwrap();
     let db = || rusqlite::Connection::open(b.path(".codex/state_5.sqlite")).unwrap();
-    db().execute_batch("CREATE TABLE threads (id TEXT, model_provider TEXT, model TEXT); INSERT INTO threads VALUES ('old', 'openai', 'gpt-5.5');").unwrap();
+    db().execute_batch("CREATE TABLE threads (id TEXT, model_provider TEXT, model TEXT); INSERT INTO threads VALUES ('old', 'openai', 'gpt-5.5'), ('packed', 'openai', 'gpt-5.5');").unwrap();
     let group = |id: &str| -> String {
         db().query_row("SELECT model_provider FROM threads WHERE id = ?1", [id], |r| r.get(0)).unwrap()
     };
@@ -432,6 +438,8 @@ fn codex_conversations_follow_every_switch() {
     let selected = || b.read(CODEX).parse::<toml_edit::DocumentMut>().unwrap()["model_provider"].as_str().unwrap().to_string();
     assert_eq!(group("old"), selected(), "切到 PonteX：旧会话跟过来");
     assert!(b.read(rollout).contains("\"model_provider\":\"custom\""));
+    assert!(unpacked().contains("\"model_provider\":\"custom\""), "压缩过的也要改，不然 Codex 会按它改回去");
+    assert_eq!(group("packed"), "custom");
     db().execute("INSERT INTO threads VALUES ('new', 'custom', 'openai/gpt-6.3-astra'), ('grok', 'custom', 'x-ai/grok-4.7')", []).unwrap();
     let model = |id: &str| -> String { db().query_row("SELECT model FROM threads WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
     core.align_codex_history();
@@ -465,7 +473,8 @@ fn codex_conversations_follow_every_switch() {
         let left: toml_edit::DocumentMut = b.read(CODEX).parse().unwrap();
         assert!(left.get("model_provider").is_none() && left.get("model_providers").is_none(), "{left}");
         assert_eq!(left["approval_policy"].as_str(), Some("on-request"));
-        assert_eq!(group("old"), "openai", "还原：会话回到原来那组");
+        assert_eq!((group("old"), group("packed")), ("openai".into(), "openai".into()), "还原：会话回到原来那组");
+        assert_eq!(unpacked(), line.replace("\"old\"", "\"packed\""));
         assert_eq!(b.read(rollout), format!("{line}{said}"));
         assert_eq!(b.read(AUTH), CODEX_LOGIN);
     }

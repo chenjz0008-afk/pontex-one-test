@@ -1,12 +1,17 @@
 //! Codex 的旧对话跟着切换走。做法照搬上游的「统一 Codex 会话历史」（官方和 PonteX 共用一组），
 //! 只有一处不同：上游迁移时把整个对话文件换成新的，开着的 Codex 还在往旧文件里写，切换后、退出前
-//! 说的话就丢了。两个标识一样长，所以这里先原地改那几个字节，文件还是同一个；上游接着处理索引库
-//! 和压缩过的老对话。改之前先把「哪些原来是官方的」记成上游认得的备份，还原时照样用它。
+//! 说的话就丢了；而且有一个文件改不了，整批都停下。两个标识一样长，所以这里原地改那几个字节，文件还是
+//! 同一个；压缩过的老对话没人在写，整个换掉；一个失败不影响别的。改之前先把「哪些原来是官方的」记成
+//! 上游认得的备份，还原时照样用它。
+//!
+//! 对话文件和索引库（`state_5.sqlite`）两边都要改：只改索引库的话，Codex 刷新列表时会按文件改回去。
 
 use std::collections::HashSet;
 use std::fs::{File, FileTimes, OpenOptions};
-use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
@@ -16,6 +21,9 @@ const OFFICIAL: &str = "openai";
 const SHARED: &str = "custom";
 /// 每行开头这么多字节里就能看出是不是对话的信息行，长长的正文不用解析。
 const HEAD: usize = 256;
+
+/// 解压、压回很吃处理器：同时做几个，十几秒的事几秒做完，又不把电脑占满。
+const WORKERS: usize = 4;
 
 struct Spot {
     file: PathBuf,
@@ -38,8 +46,8 @@ pub fn share(codex: &Path) -> Result<usize, String> {
     Ok(patch(&spots, SHARED))
 }
 
-/// 还原：当初并进来的还回官方那组，走 PonteX 时新建的不动。
-pub fn unshare(codex: &Path) -> usize {
+/// 当初并进来的那些对话的编号。
+pub fn shared_sessions() -> HashSet<String> {
     let mut ours = HashSet::new();
     for entry in std::fs::read_dir(ledgers()).into_iter().flatten().flatten() {
         let text = std::fs::read_to_string(entry.path().join("jsonl/sessions.jsonl")).unwrap_or_default();
@@ -48,6 +56,12 @@ pub fn unshare(codex: &Path) -> usize {
             line["payload"]["id"].as_str().map(str::to_string)
         }));
     }
+    ours
+}
+
+/// 还原：当初并进来的还回官方那组，走 PonteX 时新建的不动。
+pub fn unshare(codex: &Path) -> usize {
+    let ours = shared_sessions();
     if ours.is_empty() {
         return 0;
     }
@@ -58,19 +72,37 @@ fn ledgers() -> PathBuf {
     upstream::backups_dir().join(upstream::CODEX_HISTORY_BACKUP)
 }
 
-fn find(codex: &Path, from: &str, wanted: impl Fn(&str) -> bool) -> Vec<Spot> {
+fn find(codex: &Path, from: &str, wanted: impl Fn(&str) -> bool + Sync) -> Vec<Spot> {
     let mut files = Vec::new();
     for dir in ["sessions", "archived_sessions"] {
         walk(&codex.join(dir), &mut files, 0);
     }
-    let mut spots = Vec::new();
-    for file in files {
-        if let Err(error) = scan(&file, from, &wanted, &mut spots) {
-            // 读不了的留给上游，一个文件的问题不影响别的。
-            log::warn!("[PONTEX] 读不了 Codex 对话 {}: {error}", file.display());
+    let spots = Mutex::new(Vec::new());
+    together(&files, |file| {
+        let mut found = Vec::new();
+        match scan(file, from, &wanted, &mut found) {
+            Ok(()) => spots.lock().unwrap_or_else(|e| e.into_inner()).append(&mut found),
+            Err(error) => log::warn!("[PONTEX] 读不了 Codex 对话 {}: {error}", file.display()),
         }
-    }
-    spots
+    });
+    spots.into_inner().unwrap_or_else(|e| e.into_inner())
+}
+
+fn together<T: Sync>(items: &[T], work: impl Fn(&T) + Sync) {
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..WORKERS.min(items.len()) {
+            scope.spawn(|| {
+                while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    work(item);
+                }
+            });
+        }
+    });
+}
+
+fn packed(file: &Path) -> bool {
+    file.extension().is_some_and(|ext| ext == "zst")
 }
 
 fn walk(dir: &Path, files: &mut Vec<PathBuf>, depth: u8) {
@@ -79,14 +111,18 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>, depth: u8) {
         let path = entry.path();
         if kind.is_dir() && depth < 8 {
             walk(&path, files, depth + 1);
-        } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
+        } else if kind.is_file() && path.to_str().is_some_and(|name| name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")) {
             files.push(path);
         }
     }
 }
 
 fn scan(file: &Path, from: &str, wanted: &impl Fn(&str) -> bool, spots: &mut Vec<Spot>) -> std::io::Result<()> {
-    let mut reader = BufReader::with_capacity(1 << 20, File::open(file)?);
+    let mut reader: Box<dyn BufRead> = if packed(file) {
+        Box::new(BufReader::with_capacity(1 << 20, zstd::stream::read::Decoder::new(File::open(file)?)?))
+    } else {
+        Box::new(BufReader::with_capacity(1 << 20, File::open(file)?))
+    };
     let (mut line, mut start) = (Vec::new(), 0u64);
     loop {
         line.clear();
@@ -123,9 +159,12 @@ fn locate(line: &[u8], from: &str) -> Option<(usize, String)> {
 
 fn patch(spots: &[Spot], to: &str) -> usize {
     debug_assert_eq!(OFFICIAL.len(), SHARED.len());
-    let mut done = 0;
-    for spot in spots {
+    let done = AtomicUsize::new(0);
+    together(spots, |spot| {
         let write = || -> std::io::Result<()> {
+            if packed(&spot.file) {
+                return repack(spot, to);
+            }
             let mut file = OpenOptions::new().write(true).open(&spot.file)?;
             // 时间不变，Codex 里的对话顺序就不会乱。
             let modified = file.metadata()?.modified()?;
@@ -134,9 +173,27 @@ fn patch(spots: &[Spot], to: &str) -> usize {
             file.set_times(FileTimes::new().set_modified(modified))
         };
         match write() {
-            Ok(()) => done += 1,
+            Ok(()) => {
+                done.fetch_add(1, Ordering::Relaxed);
+            }
             Err(error) => log::warn!("[PONTEX] 改不了 Codex 对话 {}: {error}", spot.file.display()),
         }
-    }
-    done
+    });
+    done.into_inner()
+}
+
+/// 同一个文件里有几处要改时可能同时轮到：一个改完再下一个。
+static REPACKING: [Mutex<()>; 16] = [const { Mutex::new(()) }; 16];
+
+fn repack(spot: &Spot, to: &str) -> std::io::Result<()> {
+    let slot = spot.file.as_os_str().len() % REPACKING.len();
+    let _one = REPACKING[slot].lock().unwrap_or_else(|e| e.into_inner());
+    let mut bytes = Vec::new();
+    zstd::stream::read::Decoder::new(File::open(&spot.file)?)?.read_to_end(&mut bytes)?;
+    let at = spot.at as usize;
+    bytes
+        .get_mut(at..at + to.len())
+        .ok_or(std::io::ErrorKind::UnexpectedEof)?
+        .copy_from_slice(to.as_bytes());
+    upstream::write_codex_rollout(&spot.file, &bytes).map_err(std::io::Error::other)
 }

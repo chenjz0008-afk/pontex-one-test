@@ -187,6 +187,35 @@ pub struct Engine {
     state: AppState,
 }
 
+/// 改 Codex 的对话索引库；`ids` 有值时每个编号执行一次。没有这个库就不用改。
+fn codex_index(sql: &str, ids: Option<&std::collections::HashSet<String>>) -> Result<usize, String> {
+    let config = crate::codex_config::read_codex_config_text().unwrap_or_default();
+    let mut changed = 0;
+    for path in crate::codex_state_db::codex_state_db_paths(&crate::codex_config::get_codex_config_dir(), &config) {
+        if !path.exists() || !crate::codex_state_db::codex_state_db_is_lockable(&path) {
+            continue;
+        }
+        let mut db = rusqlite::Connection::open(&path).map_err(err)?;
+        db.busy_timeout(std::time::Duration::from_secs(5)).map_err(err)?;
+        let all = db.transaction().map_err(err)?;
+        match ids {
+            None => changed += all.execute(sql, []).map_err(err)?,
+            Some(ids) => {
+                for id in ids {
+                    changed += all.execute(sql, [id]).map_err(err)?;
+                }
+            }
+        }
+        all.commit().map_err(err)?;
+    }
+    Ok(changed)
+}
+
+/// 换掉一个对话文件（压缩过的压回去），时间不变。
+pub fn write_codex_rollout(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    crate::codex_rollout_file::write_rollout(path, bytes).map_err(err)
+}
+
 /// 上游记「哪些对话原来是官方的」的备份文件夹。
 pub const CODEX_HISTORY_BACKUP: &str = crate::codex_history_migration::OFFICIAL_UNIFY_MIGRATION_NAME;
 
@@ -245,6 +274,11 @@ impl Engine {
         let dir = crate::codex_config::get_codex_config_dir();
         if crate::codex_state_db::count_threads_with_model_provider(&dir, &config, "openai") != Some(0) {
             super::codex_history::share(&dir)?;
+            // 索引库紧跟着改：下面上游一数没有要迁的就跳过，不用再读一遍、也不备份整份历史。
+            let moved = codex_index("UPDATE threads SET model_provider = 'custom' WHERE model_provider = 'openai'", None);
+            if let Ok(moved) = moved {
+                return Ok(moved);
+            }
         }
         crate::codex_history_migration::maybe_migrate_codex_official_history_to_unified_bucket()
             .map(|done| done.migrated_state_rows)
@@ -254,19 +288,7 @@ impl Engine {
     /// 切回官方：走 PonteX 时建的对话记着 `openai/…`，官方只认不带前缀的名字，不改的话要用户重新选模型。
     /// PonteX 两种都认，以后切回来不用改回去。
     pub fn codex_official_models(&self) -> Result<usize, String> {
-        let config = crate::codex_config::read_codex_config_text().unwrap_or_default();
-        let mut changed = 0;
-        for path in crate::codex_state_db::codex_state_db_paths(&crate::codex_config::get_codex_config_dir(), &config) {
-            if !path.exists() || !crate::codex_state_db::codex_state_db_is_lockable(&path) {
-                continue;
-            }
-            let db = rusqlite::Connection::open(&path).map_err(err)?;
-            db.busy_timeout(std::time::Duration::from_secs(5)).map_err(err)?;
-            changed += db
-                .execute("UPDATE threads SET model = substr(model, 8) WHERE model_provider = 'custom' AND model LIKE 'openai/%'", [])
-                .map_err(err)?;
-        }
-        Ok(changed)
+        codex_index("UPDATE threads SET model = substr(model, 8) WHERE model_provider = 'custom' AND model LIKE 'openai/%'", None)
     }
 
     /// 还原到接入前：按上游的备份把迁过的会话还回官方那组，再打开开关，下次接入照常统一。
@@ -274,9 +296,14 @@ impl Engine {
         unify_codex_history(false)?;
         crate::settings::clear_codex_official_history_unify_migration().map_err(err)?;
         super::codex_history::unshare(&crate::codex_config::get_codex_config_dir());
+        let index = codex_index(
+            "UPDATE threads SET model_provider = 'openai' WHERE model_provider = 'custom' AND id = ?1",
+            Some(&super::codex_history::shared_sessions()),
+        );
+        // 上游自己迁过的（索引库一时改不了时会走到）也还回去。
         let restored = crate::codex_history_migration::restore_codex_official_history_from_backups().map_err(err);
         unify_codex_history(true)?;
-        restored.map(|_| ())
+        index.and(restored).map(|_| ())
     }
 
     /// 数据库是更新的版本写的：先于任何写操作检查，返回（库的版本，支持的版本）。
